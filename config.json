@@ -1,0 +1,39 @@
+{
+  "models": [
+    {
+      "name": "OpenRouter-Nemotron-3-Super-120B-A12B",
+      "url": "https://openrouter.ai/api/v1",
+      "key": "sk-or-v1-abcdefghijklmnopqrstuvwxyz123456",
+      "model": "nvidia/nemotron-3-super-120b-a12b:free",
+      "limit_count": 50,
+      "score": 80
+    },
+    {
+      "name": "Qwen3.5-397B-A17B",
+      "url": "https://api-inference.modelscope.cn/v1",
+      "key": "ms-abcdefghijklmnopqrstuvwxyz123456",
+      "model": "Qwen/Qwen3.5-397B-A17B",
+      "limit_count": 500,
+      "score": 100
+    },
+    {
+      "name": "Qwen3.5-122B-A10B",
+      "url": "https://api-inference.modelscope.cn/v1",
+      "key": "ms-abcdefghijklmnopqrstuvwxyz123456",
+      "model": "Qwen/Qwen3.5-122B-A10B",
+      "limit_count": 500,
+      "score": 90
+    },
+    {
+      "name": "ModelScope-Qwen3.5-27B",
+      "url": "https://api-inference.modelscope.cn/v1",
+      "key": "ms-abcdefghijklmnopqrstuvwxyz123456",
+      "model": "Qwen/Qwen3.5-27B",
+      "limit_count": 500,
+      "score": 80
+    }
+  ],
+  "listen_port": 9999,
+  "auth_keys": ["cc-1234567890"],
+  "model": "all"
+}

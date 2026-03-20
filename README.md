@@ -1,0 +1,152 @@
+# Token Meter
+
+一个轻量级的 HTTP 代理服务器，用于将聊天完成请求智能转发到多个 AI 模型后端。支持模型轮询、优先级调度、每日调用次数限制等功能，帮助你高效管理多个 AI 模型 API。
+
+![运行效果](imgs/running.jpg)
+
+## ✨ 功能特性
+
+- 🔄 **轮流模式** - 所有启用的模型按顺序轮流使用，均匀分配请求
+- ⭐ **专一模式** - 始终使用 score 权重最高的启用模型，优先保障高质量
+- 📊 **调用统计** - 实时记录每个模型的每日调用次数
+- 🎯 **调用限制** - 可为每个模型设置每日最大调用次数
+- 🚀 **Web 管理后台** - 美观的管理界面，实时查看和切换模型状态
+- 🔐 **认证保护** - 支持 Bearer Token 认证
+- 📝 **交互日志** - 记录所有请求和响应的详细信息
+
+## 📦 快速开始
+
+### 环境要求
+
+- Python 3.6+
+- 无需额外依赖（仅使用标准库）
+
+### 安装与运行
+
+1. 克隆项目
+```bash
+git clone <your-repo-url>
+cd token-meter
+```
+
+2. 编辑配置文件 `config.json`
+
+3. 启动服务
+```bash
+python main_web.py
+```
+
+![启动服务](imgs/start.jpg)
+
+4. 访问管理后台
+```
+http://localhost:9999/admin
+```
+
+## ⚙️ 配置说明
+
+### config.json 结构
+
+```json
+{
+  "models": [
+    {
+      "name": "模型名称",
+      "url": "API 端点 URL",
+      "key": "API 密钥",
+      "model": "模型标识",
+      "limit_count": 500,
+      "score": 100
+    }
+  ],
+  "listen_port": 9999,
+  "auth_keys": ["your-auth-token"],
+  "model": "all"
+}
+```
+
+### 客户端配置
+
+启动服务后，将以下信息配置到你的 AI 客户端（如 OpenClaw）：
+
+- **url**: `http://<你的IP>:9999/v1`
+- **key**: `cc-1234567890`（与 config.json 中的 auth_keys 一致）
+- **model**: `all`
+
+![客户端配置](imgs/config1.jpg)
+
+![配置示例](imgs/config2.jpg)
+
+### 配置项说明
+
+| 字段 | 说明 |
+|------|------|
+| `models` | 模型配置列表 |
+| `name` | 模型自定义名称 |
+| `url` | 模型 API 端点地址 |
+| `key` | API 认证密钥 |
+| `model` | 具体模型标识 |
+| `limit_count` | 每日调用次数上限（可选） |
+| `score` | 模型权重，用于专一模式排序 |
+| `listen_port` | 服务监听端口 |
+| `auth_keys` | 授权的 Bearer Token 列表 |
+
+## 🎮 使用方式
+
+### API 请求
+
+将你的聊天请求发送到代理服务器：
+
+```bash
+curl -X POST http://localhost:9999/v1/chat/completions \
+  -H "Authorization: Bearer cc-1234567890" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "any-model",
+    "messages": [{"role": "user", "content": "Hello"}]
+  }'
+```
+
+### 管理 API
+
+![管理后台](imgs/manage.jpg)
+
+| 端点 | 方法 | 说明 |
+|------|------|------|
+| `/admin` | GET | 访问 Web 管理界面 |
+| `/admin/status` | GET | 获取所有模型状态 |
+| `/admin/models` | POST | 批量更新模型启用状态 |
+| `/admin/model/{name}` | POST | 切换单个模型状态 |
+| `/admin/mode` | POST | 切换调度模式 |
+
+## 📁 项目结构
+
+```
+token-meter/
+├── main_web.py          # 主程序
+├── config.json          # 配置文件
+├── config.json.example  # 配置示例（请复制并修改）
+├── interaction_log.jsonl # 交互日志
+├── model_state.json     # 模型启用状态
+├── mode_state.json      # 调度模式状态
+└── stats/               # 每日统计目录
+    └── stats_2026-03-20.json
+```
+
+## 🔒 安全提示
+
+1. **请勿提交真实 API 密钥** - 开源前请确保 `config.json` 中的敏感信息已移除
+2. 建议将 `config.json` 添加到 `.gitignore`
+3. 使用强密码作为 `auth_keys`
+
+## 📄 License
+
+MIT License - 详见 [LICENSE](LICENSE) 文件
+
+## 🤝 贡献
+
+欢迎提交 Issue 和 Pull Request！
+
+---
+
+**Made with ❤️ for AI developers**
