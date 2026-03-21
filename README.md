@@ -8,11 +8,11 @@
 
 - 🔄 **轮流模式** - 所有启用的模型按顺序轮流使用，均匀分配请求
 - ⭐ **专一模式** - 始终使用 score 权重最高的启用模型，优先保障高质量
-- 📊 **调用统计** - 实时记录每个模型的每日调用次数
-- 🎯 **调用限制** - 可为每个模型设置每日最大调用次数
-- 🚀 **Web 管理后台** - 美观的管理界面，实时查看和切换模型状态
+- 📊 **调用统计** - 实时记录每个模型的调用次数和 Token 消耗（prompt/completion/total）
+- 🎯 **调用限制** - 支持按 **调用次数** 或 **Token 消耗** 设置每日上限
+- 🚀 **Web 管理后台** - 美观的管理界面，实时查看和切换模型状态、日志开关
 - 🔐 **认证保护** - 支持 Bearer Token 认证
-- 📝 **交互日志** - 记录所有请求和响应的详细信息
+- 📝 **交互日志** - 可开关的日志功能，记录所有请求和响应的详细信息
 
 ## 📦 快速开始
 
@@ -56,12 +56,16 @@ http://localhost:9999/admin
       "key": "API 密钥",
       "model": "模型标识",
       "limit_count": 500,
-      "score": 100
+      "limit_token": 0,
+      "score": 100,
+      "switchon": true
     }
   ],
   "listen_port": 9999,
   "auth_keys": ["your-auth-token"],
-  "model": "all"
+  "model": "all",
+  "log_enabled": false,
+  "mode": "round"
 }
 ```
 
@@ -86,10 +90,15 @@ http://localhost:9999/admin
 | `url` | 模型 API 端点地址 |
 | `key` | API 认证密钥 |
 | `model` | 具体模型标识 |
-| `limit_count` | 每日调用次数上限（可选） |
+| `limit_count` | 每日调用次数上限（可选，0 表示不限制） |
+| `limit_token` | 每日 Token 消耗上限（可选，0 表示不限制） |
 | `score` | 模型权重，用于专一模式排序 |
+| `switchon` | 模型是否启用（true/false） |
 | `listen_port` | 服务监听端口 |
 | `auth_keys` | 授权的 Bearer Token 列表 |
+| `model` | 客户端请求的模型标识（通常为 "all"） |
+| `log_enabled` | 是否启用交互日志（true/false） |
+| `mode` | 调度模式："round"（轮流）或 "priority"（专一） |
 
 ## 🎮 使用方式
 
@@ -118,19 +127,18 @@ curl -X POST http://localhost:9999/v1/chat/completions \
 | `/admin/models` | POST | 批量更新模型启用状态 |
 | `/admin/model/{name}` | POST | 切换单个模型状态 |
 | `/admin/mode` | POST | 切换调度模式 |
+| `/admin/log` | POST | 切换交互日志开关 |
 
 ## 📁 项目结构
 
 ```
 token-meter/
 ├── main_web.py          # 主程序
-├── config.json          # 配置文件
+├── config.json          # 配置文件（包含模型状态、模式、日志开关等）
 ├── config.json.example  # 配置示例（请复制并修改）
-├── interaction_log.jsonl # 交互日志
-├── model_state.json     # 模型启用状态
-├── mode_state.json      # 调度模式状态
+├── interaction_log.jsonl # 交互日志（当 log_enabled 启用时）
 └── stats/               # 每日统计目录
-    └── stats_2026-03-20.json
+    └── stats_2026-03-21.json  # 包含 count、prompt_tokens、completion_tokens、total_tokens
 ```
 
 ## 🔒 安全提示

@@ -23,12 +23,20 @@ COLOR_RESET = "\033[0m"
 CONFIG_FILE = "config.json"
 LOG_FILE = "interaction_log.jsonl"
 STATS_DIR = "stats"
-MODEL_STATE_FILE = "model_state.json"
-MODE_STATE_FILE = "mode_state.json"
 config = None
 model_cycle = None
-model_enabled_states = {}  # 存储模型启用状态：{model_name: True/False}
-current_mode = "round"  # 当前模式："round"(轮流) 或 "priority"(专一)
+
+
+def get_mode():
+    """获取当前模式"""
+    return config.get("mode", "round")
+
+
+def set_mode(mode):
+    """设置当前模式"""
+    if mode in ["round", "priority"]:
+        config["mode"] = mode
+        save_config()
 
 
 def get_stats_filename():
@@ -37,25 +45,17 @@ def get_stats_filename():
     return os.path.join(STATS_DIR, f"stats_{date_str}.json")
 
 
-def update_model_stats(model_name):
-    """更新模型调用次数统计"""
-    try:
-        os.makedirs(STATS_DIR, exist_ok=True)
-        stats_file = get_stats_filename()
-        
-        stats = {}
-        if os.path.exists(stats_file):
+def load_stats():
+    """加载当天的统计数据"""
+    stats_file = get_stats_filename()
+    stats = {}
+    if os.path.exists(stats_file):
+        try:
             with open(stats_file, "r", encoding="utf-8") as f:
                 stats = json.load(f)
-        
-        if model_name not in stats:
-            stats[model_name] = 0
-        stats[model_name] += 1
-        
-        with open(stats_file, "w", encoding="utf-8") as f:
-            json.dump(stats, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"更新统计失败：{e}")
+        except:
+            pass
+    return stats
 
 
 def load_config():
@@ -69,110 +69,45 @@ def load_config():
     if models:
         model_cycle = cycle(range(len(models)))
 
-    # 加载模型启用状态
-    load_model_states()
-    
-    # 加载模式状态
-    load_mode_state()
-
-
-def load_model_states():
-    """加载模型启用状态"""
-    global model_enabled_states
-    if os.path.exists(MODEL_STATE_FILE):
-        try:
-            with open(MODEL_STATE_FILE, "r", encoding="utf-8") as f:
-                model_enabled_states = json.load(f)
-        except:
-            model_enabled_states = {}
-    
-    # 确保所有模型都有默认状态（启用）
-    models = config.get("models", []) if config else []
-    for model in models:
-        model_name = model.get("name", "unknown")
-        if model_name not in model_enabled_states:
-            model_enabled_states[model_name] = True
-
-
-def save_model_states():
-    """保存模型启用状态"""
-    global model_enabled_states
-    try:
-        with open(MODEL_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(model_enabled_states, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"保存模型状态失败：{e}")
-
 
 def set_model_enabled(model_name, enabled):
     """设置模型的启用状态"""
-    global model_enabled_states
-    model_enabled_states[model_name] = enabled
-    save_model_states()
+    for model in config.get("models", []):
+        if model.get("name") == model_name:
+            model["switchon"] = enabled
+            break
+    save_config()
 
 
 def get_model_enabled(model_name):
     """获取模型的启用状态"""
-    return model_enabled_states.get(model_name, True)
+    for model in config.get("models", []):
+        if model.get("name") == model_name:
+            return model.get("switchon", True)
+    return True
 
 
-def load_mode_state():
-    """加载模式状态"""
-    global current_mode
-    if os.path.exists(MODE_STATE_FILE):
-        try:
-            with open(MODE_STATE_FILE, "r", encoding="utf-8") as f:
-                state = json.load(f)
-                current_mode = state.get("mode", "round")
-        except:
-            current_mode = "round"
-
-
-def save_mode_state():
-    """保存模式状态"""
-    global current_mode
+def save_config():
+    """保存配置到 config.json"""
     try:
-        with open(MODE_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump({"mode": current_mode}, f, ensure_ascii=False, indent=2)
+        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+            json.dump(config, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print(f"保存模式状态失败：{e}")
-
-
-def set_mode(mode):
-    """设置当前模式"""
-    global current_mode
-    if mode in ["round", "priority"]:
-        current_mode = mode
-        save_mode_state()
-
-
-def get_mode():
-    """获取当前模式"""
-    return current_mode
-
-
-def get_model_daily_usage(model_name):
-    """获取模型当天的调用次数"""
-    stats_file = get_stats_filename()
-    if not os.path.exists(stats_file):
-        return 0
-    try:
-        with open(stats_file, "r", encoding="utf-8") as f:
-            stats = json.load(f)
-        return stats.get(model_name, 0)
-    except:
-        return 0
+        print(f"保存配置失败：{e}")
 
 
 def get_next_model():
     """获取下一个可用的模型配置（跳过未启用和达到调用上限的模型）"""
-    global model_cycle, current_mode
+    global model_cycle
     if model_cycle is None:
         return None
 
     models = config.get("models", [])
     if not models:
         return None
+
+    # 读取 stats 文件
+    stats = load_stats()
 
     # 获取所有可用的模型（启用且未达上限）
     available_models = []
@@ -183,13 +118,21 @@ def get_next_model():
         if not get_model_enabled(model_name):
             continue
 
-        # 检查是否设置了调用上限
+        # 获取 usage 数据
+        current_usage = stats.get(model_name, {"count": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
         limit_count = model.get("limit_count")
-        current_usage = 0
-        if limit_count is not None:
-            current_usage = get_model_daily_usage(model_name)
-            if current_usage >= limit_count:
-                print(f"{COLOR_RED}模型 {model_name} 今日调用次数已达上限 ({current_usage}/{limit_count})，跳过{COLOR_RESET}")
+        limit_token = model.get("limit_token")
+        
+        # limit_count 为 0 或不存在表示不限制
+        if limit_count and limit_count > 0:
+            if current_usage.get("count", 0) >= limit_count:
+                print(f"{COLOR_RED}模型 {model_name} 今日调用次数已达上限 ({current_usage.get('count', 0)}/{limit_count})，跳过{COLOR_RESET}")
+                continue
+        
+        # limit_token 为 0 或不存在表示不限制
+        if limit_token and limit_token > 0:
+            if current_usage.get("total_tokens", 0) >= limit_token:
+                print(f"{COLOR_RED}模型 {model_name} 今日 token 消耗已达上限 ({current_usage.get('total_tokens', 0)}/{limit_token})，跳过{COLOR_RESET}")
                 continue
 
         available_models.append((index, model, current_usage))
@@ -199,7 +142,7 @@ def get_next_model():
         return None
 
     # 根据模式选择模型
-    if current_mode == "priority":
+    if get_mode() == "priority":
         # 专一模式：选择 score 最高的模型
         best_model = None
         best_score = -1
@@ -208,11 +151,14 @@ def get_next_model():
             if score > best_score:
                 best_score = score
                 best_model = (index, model, current_usage)
-        
+
         if best_model:
             index, model, current_usage = best_model
             limit_count = model.get("limit_count")
-            print(f"使用模型 {index}：{model.get('name', 'unknown')} (score={best_score}, {current_usage}/{limit_count if limit_count else '∞'}){COLOR_RESET}")
+            limit_token = model.get("limit_token")
+            count_str = f"{current_usage.get('count', 0)}/{limit_count if limit_count else '∞'}"
+            token_str = f"{current_usage.get('total_tokens', 0)}/{limit_token if limit_token else '∞'}"
+            print(f"{COLOR_GREEN}使用模型 {index}：{model.get('name', 'unknown')} (score={best_score}, count={count_str}, tokens={token_str}){COLOR_RESET}")
             return model
     else:
         # 轮流模式：使用轮询器选择
@@ -246,8 +192,37 @@ def get_next_model():
     return None
 
 
-def log_interaction(request_data, response_data, model_config, status_code):
+def save_token_stats(model_name, prompt_tokens, completion_tokens, total_tokens):
+    """保存模型 token 消耗统计到 stats 目录"""
+    try:
+        os.makedirs(STATS_DIR, exist_ok=True)
+        stats_file = get_stats_filename()
+
+        stats = {}
+        if os.path.exists(stats_file):
+            with open(stats_file, "r", encoding="utf-8") as f:
+                stats = json.load(f)
+
+        if model_name not in stats:
+            stats[model_name] = {"count": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+
+        stats[model_name]["count"] += 1
+        stats[model_name]["prompt_tokens"] += prompt_tokens
+        stats[model_name]["completion_tokens"] += completion_tokens
+        stats[model_name]["total_tokens"] += total_tokens
+
+        with open(stats_file, "w", encoding="utf-8") as f:
+            json.dump(stats, f, ensure_ascii=False, indent=2)
+    except Exception as e:
+        print(f"保存 token 统计失败：{e}")
+
+
+def log_interaction(request_data, response_data, model_config, status_code, prompt_tokens=0, completion_tokens=0, total_tokens=0):
     """记录与模型的交互信息"""
+    # 检查日志开关是否开启
+    if not config.get("log_enabled", True):
+        return
+
     log_entry = {
         "timestamp": datetime.now().isoformat(),
         "model_name": model_config.get("name", "unknown"),
@@ -255,17 +230,18 @@ def log_interaction(request_data, response_data, model_config, status_code):
         "model_url": model_config.get("url", "unknown"),
         "request": request_data,
         "response": response_data,
-        "status_code": status_code
+        "status_code": status_code,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens
+        }
     }
     try:
         with open(LOG_FILE, "a", encoding="utf-8") as f:
             f.write(json.dumps(log_entry, ensure_ascii=False) + "\n")
     except Exception as e:
         print(f"写入日志失败：{e}")
-    
-    # 调用成功时更新统计
-    if status_code == 200:
-        update_model_stats(model_config.get("name", "unknown"))
 
 
 class TokenMeterHandler(BaseHTTPRequestHandler):
@@ -321,6 +297,9 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         elif self.path == "/admin/mode":
             self.handle_admin_mode()
             return
+        elif self.path == "/admin/log":
+            self.handle_admin_log()
+            return
 
         self.handle_meter_request("POST")
 
@@ -353,11 +332,18 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         models = config.get("models", []) if config else []
         status_data = []
 
+        # 读取 stats 文件
+        stats = load_stats()
+
         for model in models:
             model_name = model.get("name", "unknown")
             enabled = get_model_enabled(model_name)
-            usage = get_model_daily_usage(model_name)
-            limit = model.get("limit_count")
+            usage = stats.get(model_name, {"count": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+            # 兼容旧格式
+            if isinstance(usage, int):
+                usage = {"count": usage, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            limit_count = model.get("limit_count")
+            limit_token = model.get("limit_token")
             score = model.get("score", 0)
 
             status_data.append({
@@ -365,15 +351,26 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 "model": model.get("model", ""),
                 "url": model.get("url", ""),
                 "enabled": enabled,
-                "usage": usage,
-                "limit": limit,
+                "count": usage.get("count", 0),
+                "total_tokens": usage.get("total_tokens", 0),
+                "prompt_tokens": usage.get("prompt_tokens", 0),
+                "completion_tokens": usage.get("completion_tokens", 0),
+                "limit_count": limit_count,
+                "limit_token": limit_token,
                 "score": score
             })
 
         self.send_response(200)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
-        self.wfile.write(json.dumps({"models": status_data, "mode": get_mode()}, ensure_ascii=False).encode("utf-8"))
+        try:
+            self.wfile.write(json.dumps({
+                "models": status_data,
+                "mode": get_mode(),
+                "log_enabled": config.get("log_enabled", True)
+            }, ensure_ascii=False).encode("utf-8"))
+        except ConnectionAbortedError:
+            pass  # 客户端断开连接，忽略
     
     def handle_admin_models(self):
         """处理模型状态更新 API"""
@@ -455,6 +452,35 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", "application/json")
             self.end_headers()
             self.wfile.write(json.dumps({"success": True, "mode": mode}, ensure_ascii=False).encode("utf-8"))
+        except json.JSONDecodeError:
+            self.send_error_response(400, "Invalid JSON")
+
+    def handle_admin_log(self):
+        """处理日志开关设置 API"""
+        if self.command != "POST":
+            self.send_error_response(405, "Method Not Allowed")
+            return
+
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length)
+
+        try:
+            data = json.loads(body.decode("utf-8"))
+            log_enabled = data.get("log_enabled")
+
+            if log_enabled is None:
+                self.send_error_response(400, "Missing log_enabled field")
+                return
+
+            # 更新配置
+            config["log_enabled"] = log_enabled
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(config, f, ensure_ascii=False, indent=2)
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True, "log_enabled": log_enabled}, ensure_ascii=False).encode("utf-8"))
         except json.JSONDecodeError:
             self.send_error_response(400, "Invalid JSON")
 
@@ -643,6 +669,25 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         .mode-select:hover {
             border-color: #764ba2;
         }
+        .log-section {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 12px;
+            margin-bottom: 25px;
+        }
+        .log-label {
+            font-size: 16px;
+            font-weight: 600;
+            color: #333;
+        }
+        .log-description {
+            font-size: 13px;
+            color: #666;
+            margin-top: 4px;
+        }
     </style>
 </head>
 <body>
@@ -659,6 +704,16 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                     <option value="priority">⭐ 专一模式 - 始终使用 score 权重最高的启用模型，优先保障高质量</option>
                 </select>
             </div>
+            <div class="log-section">
+                <div>
+                    <div class="log-label">📝 交互日志</div>
+                    <div class="log-description">开启后将保存请求和响应记录到 interaction_log.jsonl</div>
+                </div>
+                <label class="toggle-switch">
+                    <input type="checkbox" id="logToggle" onchange="toggleLog(this.checked)">
+                    <span class="toggle-slider"></span>
+                </label>
+            </div>
             <ul class="model-list" id="modelList">
                 <li style="text-align: center; padding: 40px; color: #999;">加载中...</li>
             </ul>
@@ -674,6 +729,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 .then(data => {
                     renderModels(data.models);
                     updateModeSelect(data.mode);
+                    updateLogToggle(data.log_enabled);
                     updateLastRefresh();
                 })
                 .catch(err => {
@@ -685,6 +741,32 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         function updateModeSelect(mode) {
             const select = document.getElementById("modeSelect");
             select.value = mode;
+        }
+
+        function updateLogToggle(logEnabled) {
+            const toggle = document.getElementById("logToggle");
+            toggle.checked = logEnabled;
+        }
+
+        function toggleLog(enabled) {
+            fetch("/admin/log", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ log_enabled: enabled })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    // 日志开关切换成功
+                } else {
+                    alert("更新失败");
+                    loadModels();
+                }
+            })
+            .catch(err => {
+                alert("更新失败：" + err);
+                loadModels();
+            });
         }
 
         function changeMode() {
@@ -718,13 +800,32 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 return;
             }
 
-            list.innerHTML = models.map(model => {
-                const usagePercent = model.limit ? (model.usage / model.limit * 100) : 0;
-                let usageClass = "usage-normal";
-                if (model.limit && usagePercent >= 80) usageClass = "usage-danger";
-                else if (model.limit && usagePercent >= 50) usageClass = "usage-warning";
+            // 格式化数字：大于 1 亿用 M，大于 10 万用 K
+            function formatNumber(num) {
+                if (num >= 100000000) {
+                    return (num / 100000000).toFixed(2) + "M";
+                } else if (num >= 100000) {
+                    return (num / 1000).toFixed(2) + "K";
+                }
+                return num.toString();
+            }
 
-                const usageText = model.limit ? `${model.usage}/${model.limit}` : `${model.usage}`;
+            list.innerHTML = models.map(model => {
+                const countPercent = model.limit_count && model.limit_count > 0 ? (model.count / model.limit_count * 100) : 0;
+                let countClass = "usage-normal";
+                if (model.limit_count && model.limit_count > 0 && countPercent >= 80) countClass = "usage-danger";
+                else if (model.limit_count && model.limit_count > 0 && countPercent >= 50) countClass = "usage-warning";
+
+                const countText = model.limit_count && model.limit_count > 0 ? `${model.count}/${model.limit_count}` : `${model.count}/∞`;
+
+                const tokenPercent = model.limit_token && model.limit_token > 0 ? (model.total_tokens / model.limit_token * 100) : 0;
+                let tokenClass = "usage-normal";
+                if (model.limit_token && model.limit_token > 0 && tokenPercent >= 80) tokenClass = "usage-danger";
+                else if (model.limit_token && model.limit_token > 0 && tokenPercent >= 50) tokenClass = "usage-warning";
+
+                const tokenText = model.limit_token && model.limit_token > 0 
+                    ? `${formatNumber(model.total_tokens)}/${formatNumber(model.limit_token)}` 
+                    : `${formatNumber(model.total_tokens)}/∞`;
 
                 return `
                 <li class="model-item">
@@ -737,7 +838,10 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                             <span>📦 ${escapeHtml(model.model)}</span>
                             <span>🔗 ${escapeUrl(model.url)}</span>
                             <span>⭐ 权重：${model.score || 0}</span>
-                            <span class="usage-badge ${usageClass}">📊 调用：${usageText}</span>
+                        </div>
+                        <div class="model-details" style="margin-top: 8px;">
+                            <span class="usage-badge ${countClass}">📊 调用：${countText}</span>
+                            <span class="usage-badge ${tokenClass}">🔥 Token：${tokenText}</span>
                         </div>
                     </div>
                     <label class="toggle-switch">
@@ -918,23 +1022,58 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         self.send_header("X-Accel-Buffering", "no")
                         self.end_headers()
 
-                        # 逐块读取并转发
+                        # 逐块读取并转发，同时收集所有 chunk 用于日志
+                        chunks = []
                         try:
                             while True:
                                 chunk = response.read(8192)
                                 if not chunk:
                                     break
+                                chunks.append(chunk)
                                 self.wfile.write(chunk)
                                 self.wfile.flush()
                         except Exception as stream_err:
                             print(f"流式传输中断：{stream_err}")
 
-                        # 记录日志（简化）
+                        # 解析流式响应，提取 usage 信息
+                        full_response = b"".join(chunks).decode("utf-8", errors="ignore")
+                        prompt_tokens = 0
+                        completion_tokens = 0
+                        total_tokens = 0
+
+                        # 解析 SSE 格式的数据行
+                        try:
+                            for line in full_response.split("\n"):
+                                line = line.strip()
+                                if line.startswith("data: "):
+                                    data_str = line[6:]
+                                    if data_str == "[DONE]":
+                                        continue
+                                    try:
+                                        data = json.loads(data_str)
+                                        # 累加 usage 信息（通常在最后一个 chunk 中）
+                                        if "usage" in data and data["usage"]:
+                                            usage = data["usage"]
+                                            prompt_tokens = usage.get("prompt_tokens", 0)
+                                            completion_tokens = usage.get("completion_tokens", 0)
+                                            total_tokens = usage.get("total_tokens", 0)
+                                    except json.JSONDecodeError:
+                                        continue
+                        except Exception as e:
+                            print(f"解析流式响应失败：{e}")
+
+                        # 保存 token 统计
+                        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
+
+                        # 记录日志
                         log_interaction(
                             forward_request if client_request else {"method": method},
-                            {"streamed": True},
+                            {"streamed": True, "chunks": full_response},
                             model_config,
-                            response.status
+                            response.status,
+                            prompt_tokens,
+                            completion_tokens,
+                            total_tokens
                         )
 
                         # 流式传输完成后确保数据发送完毕
@@ -948,14 +1087,26 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
 
                         # 解析响应数据用于日志
                         response_data = None
+                        prompt_tokens = 0
+                        completion_tokens = 0
+                        total_tokens = 0
                         try:
                             response_data = json.loads(response_body.decode("utf-8"))
+                            # 提取 token 使用情况
+                            usage = response_data.get("usage", {})
+                            if usage:
+                                prompt_tokens = usage.get("prompt_tokens", 0)
+                                completion_tokens = usage.get("completion_tokens", 0)
+                                total_tokens = usage.get("total_tokens", 0)
                         except:
                             response_data = {"raw": response_body.decode("utf-8", errors="ignore")}
 
+                        # 保存 token 统计
+                        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
+
                         # 记录交互信息
                         log_data = forward_request if method == "POST" and client_request else {"method": method}
-                        log_interaction(log_data, response_data, model_config, response.status)
+                        log_interaction(log_data, response_data, model_config, response.status, prompt_tokens, completion_tokens, total_tokens)
 
                         # 返回响应给客户端
                         self.send_response(response.status)
@@ -1038,9 +1189,9 @@ if __name__ == "__main__":
 curl http://192.168.1.18:9999/v1/chat/completions \
   -H "Content-Type: application/json" \
   -H "Accept: text/event-stream" \
-  -H "Authorization: Bearer ccnto-asdf" \
+  -H "Authorization: Bearer cc-1234567890" \
   -d '{
-  "model": "all-in-one",
+  "model": "all",
   "messages": [
     {
       "role": "user",
@@ -1053,4 +1204,21 @@ curl http://192.168.1.18:9999/v1/chat/completions \
   }
 }' \
 --no-buffer
+
+curl http://192.168.1.18:9999/v1/chat/completions \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer cc-1234567890" \
+  -d '{
+  "model": "all",
+  "messages": [
+    {
+      "role": "user",
+      "content": "你好"
+    }
+  ],
+  "stream": false,
+  "reasoning": {
+    "enabled": false
+  }
+}'
 '''
