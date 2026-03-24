@@ -5,38 +5,261 @@ Token Meter - HTTP 代理服务器，用于转发聊天完成请求到多个 AI 
 
 import json
 import http.client
-import urllib.parse
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from itertools import cycle
-from datetime import datetime
-import os
 import socket
+import urllib.parse
+from datetime import datetime
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from itertools import cycle
+import os
+import time
 
-# ANSI 颜色代码
 COLOR_GREEN = "\033[92m"
 COLOR_YELLOW = "\033[93m"
 COLOR_RED = "\033[91m"
 COLOR_PURPLE = "\033[95m"
 COLOR_RESET = "\033[0m"
 
-# 全局变量
 CONFIG_FILE = "config.json"
 LOG_FILE = "interaction_log.jsonl"
 STATS_DIR = "stats"
-config = None
-model_cycle = None
 
 
-def get_mode():
-    """获取当前模式"""
-    return config.get("mode", "round")
+class ConfigManager:
+    """配置管理器"""
+
+    def __init__(self):
+        self.config = None
+        self.model_cycle = None
+        self._load_config()
+
+    def _load_config(self):
+        """加载配置文件"""
+        with open(CONFIG_FILE, "r", encoding="utf-8") as f:
+            self.config = json.load(f)
+        models = self.config.get("models", [])
+        if models:
+            self.model_cycle = cycle(range(len(models)))
+
+    def save_config(self):
+        """保存配置到文件"""
+        try:
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(self.config, f, ensure_ascii=False, indent=2)
+        except Exception as e:
+            print(f"保存配置失败：{e}")
+
+    def get_mode(self):
+        """获取当前模式"""
+        return self.config.get("mode", "round")
+
+    def set_mode(self, mode):
+        """设置当前模式"""
+        if mode in ["round", "priority"]:
+            self.config["mode"] = mode
+            self.save_config()
+
+    def get_model_enabled(self, model_name):
+        """获取模型的启用状态"""
+        for model in self.config.get("models", []):
+            if model.get("name") == model_name:
+                return model.get("switchon", True)
+        return True
+
+    def set_model_enabled(self, model_name, enabled):
+        """设置模型的启用状态"""
+        for model in self.config.get("models", []):
+            if model.get("name") == model_name:
+                model["switchon"] = enabled
+                break
+        self.save_config()
+
+    def set_log_enabled(self, enabled):
+        """设置日志开关"""
+        self.config["log_enabled"] = enabled
+        self.save_config()
+
+    def is_log_enabled(self):
+        """检查日志是否启用"""
+        return self.config.get("log_enabled", True)
+
+    def get_auth_keys(self):
+        """获取授权密钥列表"""
+        return self.config.get("auth_keys", [])
+
+    def get_models(self):
+        """获取模型列表"""
+        return self.config.get("models", [])
+
+    def get_listen_port(self):
+        """获取监听端口"""
+        return self.config.get("listen_port", 9999)
+
+    def get_next_model(self):
+        """获取下一个可用的模型配置"""
+        if self.model_cycle is None:
+            return None
+
+        models = self.config.get("models", [])
+        if not models:
+            return None
+
+        stats = load_stats()
+        available_models = []
+
+        for index, model in enumerate(models):
+            model_name = model.get("name", "unknown")
+            if not self.get_model_enabled(model_name):
+                continue
+
+            current_usage = stats.get(model_name, {"count": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
+            limit_count = model.get("limit_count")
+            limit_token = model.get("limit_token")
+
+            if limit_count and limit_count > 0 and current_usage.get("count", 0) >= limit_count:
+                print(f"{COLOR_RED}模型 {model_name} 今日调用次数已达上限 ({current_usage.get('count', 0)}/{limit_count})，跳过{COLOR_RESET}")
+                continue
+
+            if limit_token and limit_token > 0 and current_usage.get("total_tokens", 0) >= limit_token:
+                print(f"{COLOR_RED}模型 {model_name} 今日 token 消耗已达上限 ({current_usage.get('total_tokens', 0)}/{limit_token})，跳过{COLOR_RESET}")
+                continue
+
+            available_models.append((index, model, current_usage))
+
+        if not available_models:
+            print(f"{COLOR_RED}所有模型今日调用次数均已达上限或全部未启用{COLOR_RESET}")
+            return None
+
+        if self.get_mode() == "priority":
+            best_model = max(available_models, key=lambda x: x[1].get("score", 0))
+            index, model, current_usage = best_model
+            self._print_model_status(model, current_usage)
+            return model
+        else:
+            tried_count = 0
+            while tried_count < len(models):
+                index = next(self.model_cycle)
+                model = models[index]
+                model_name = model.get("name", "unknown")
+
+                if not self.get_model_enabled(model_name):
+                    tried_count += 1
+                    continue
+
+                limit_count = model.get("limit_count")
+                current_usage = stats.get(model_name, {"count": 0}).get("count", 0)
+                if limit_count and limit_count > 0 and current_usage >= limit_count:
+                    print(f"{COLOR_RED}模型 {model_name} 今日调用次数已达上限 ({current_usage}/{limit_count})，跳过{COLOR_RESET}")
+                    tried_count += 1
+                    continue
+
+                # print(f"使用模型 {index}：{model_name} ({current_usage}/{limit_count if limit_count else '∞'}){COLOR_RESET}")
+                return model
+
+        print(f"{COLOR_RED}所有模型今日调用次数均已达上限或全部未启用{COLOR_RESET}")
+        return None
+
+    def _print_model_status(self, model, current_usage):
+        """打印模型状态信息"""
+        limit_count = model.get("limit_count")
+        limit_token = model.get("limit_token")
+        count_str = f"{current_usage.get('count', 0)}/{limit_count if limit_count else '∞'}"
+        token_str = f"{current_usage.get('total_tokens', 0)}/{limit_token if limit_token else '∞'}"
+        print(f"{COLOR_GREEN}使用模型 {model.get('name', 'unknown')} (score={model.get('score', 0)}, count={count_str}, tokens={token_str}){COLOR_RESET}")
+
+    def add_model(self, model_data):
+        """添加新模型"""
+        required_fields = ["name", "url", "key", "model"]
+        for field in required_fields:
+            if field not in model_data or not model_data[field]:
+                return False, f"Missing required field: {field}"
+
+        for model in self.config.get("models", []):
+            if model.get("name") == model_data["name"]:
+                return False, f"Model '{model_data['name']}' already exists"
+
+        new_model = {
+            "name": model_data["name"],
+            "platform": model_data.get("platform", ""),
+            "url": model_data["url"],
+            "key": model_data["key"],
+            "model": model_data["model"],
+            "score": model_data.get("score", 80),
+            "limit_count": model_data.get("limit_count", 0),
+            "limit_token": model_data.get("limit_token", 0),
+            "switchon": model_data.get("switchon", True)
+        }
+
+        if "models" not in self.config:
+            self.config["models"] = []
+        self.config["models"].append(new_model)
+        self.save_config()
+        self._load_config()
+        return True, new_model
+
+    def delete_model(self, model_name):
+        """删除模型"""
+        models = self.config.get("models", [])
+        for i, model in enumerate(models):
+            if model.get("name") == model_name:
+                models.pop(i)
+                self.save_config()
+                self._load_config()
+                return True
+        return False
+
+    def update_model(self, original_name, new_data):
+        """更新模型配置"""
+        models = self.config.get("models", [])
+        model_index = -1
+        for i, model in enumerate(models):
+            if model.get("name") == original_name:
+                model_index = i
+                break
+
+        if model_index == -1:
+            return False
+
+        new_name = new_data.get("name")
+        if new_name and new_name != original_name:
+            for model in models:
+                if model.get("name") == new_name:
+                    return False
+
+        models[model_index].update({
+            "name": new_name,
+            "platform": new_data.get("platform", ""),
+            "url": new_data.get("url", models[model_index].get("url")),
+            "key": new_data.get("key", models[model_index].get("key")),
+            "model": new_data.get("model", models[model_index].get("model")),
+            "score": new_data.get("score", 80),
+            "limit_count": new_data.get("limit_count", 0),
+            "limit_token": new_data.get("limit_token", 0),
+            "switchon": new_data.get("switchon", True)
+        })
+
+        self.save_config()
+        self._load_config()
+        return True
+
+    def get_model_config(self, model_name):
+        """获取单个模型的完整配置"""
+        for model in self.config.get("models", []):
+            if model.get("name") == model_name:
+                return {
+                    "name": model.get("name", ""),
+                    "platform": model.get("platform", ""),
+                    "url": model.get("url", ""),
+                    "key": model.get("key", ""),
+                    "model": model.get("model", ""),
+                    "score": model.get("score", 80),
+                    "limit_count": model.get("limit_count", 0),
+                    "limit_token": model.get("limit_token", 0),
+                    "switchon": model.get("switchon", True)
+                }
+        return None
 
 
-def set_mode(mode):
-    """设置当前模式"""
-    if mode in ["round", "priority"]:
-        config["mode"] = mode
-        save_config()
+config_manager = None
 
 
 def get_stats_filename():
@@ -58,141 +281,8 @@ def load_stats():
     return stats
 
 
-def load_config():
-    """加载配置文件"""
-    global config, model_cycle
-    with open(CONFIG_FILE, "r", encoding="utf-8") as f:
-        config = json.load(f)
-
-    # 创建模型轮询器
-    models = config.get("models", [])
-    if models:
-        model_cycle = cycle(range(len(models)))
-
-
-def set_model_enabled(model_name, enabled):
-    """设置模型的启用状态"""
-    for model in config.get("models", []):
-        if model.get("name") == model_name:
-            model["switchon"] = enabled
-            break
-    save_config()
-
-
-def get_model_enabled(model_name):
-    """获取模型的启用状态"""
-    for model in config.get("models", []):
-        if model.get("name") == model_name:
-            return model.get("switchon", True)
-    return True
-
-
-def save_config():
-    """保存配置到 config.json"""
-    try:
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-            json.dump(config, f, ensure_ascii=False, indent=2)
-    except Exception as e:
-        print(f"保存配置失败：{e}")
-
-
-def get_next_model():
-    """获取下一个可用的模型配置（跳过未启用和达到调用上限的模型）"""
-    global model_cycle
-    if model_cycle is None:
-        return None
-
-    models = config.get("models", [])
-    if not models:
-        return None
-
-    # 读取 stats 文件
-    stats = load_stats()
-
-    # 获取所有可用的模型（启用且未达上限）
-    available_models = []
-    for index, model in enumerate(models):
-        model_name = model.get("name", "unknown")
-
-        # 检查模型是否启用
-        if not get_model_enabled(model_name):
-            continue
-
-        # 获取 usage 数据
-        current_usage = stats.get(model_name, {"count": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
-        limit_count = model.get("limit_count")
-        limit_token = model.get("limit_token")
-        
-        # limit_count 为 0 或不存在表示不限制
-        if limit_count and limit_count > 0:
-            if current_usage.get("count", 0) >= limit_count:
-                print(f"{COLOR_RED}模型 {model_name} 今日调用次数已达上限 ({current_usage.get('count', 0)}/{limit_count})，跳过{COLOR_RESET}")
-                continue
-        
-        # limit_token 为 0 或不存在表示不限制
-        if limit_token and limit_token > 0:
-            if current_usage.get("total_tokens", 0) >= limit_token:
-                print(f"{COLOR_RED}模型 {model_name} 今日 token 消耗已达上限 ({current_usage.get('total_tokens', 0)}/{limit_token})，跳过{COLOR_RESET}")
-                continue
-
-        available_models.append((index, model, current_usage))
-
-    if not available_models:
-        print(f"{COLOR_RED}所有模型今日调用次数均已达上限或全部未启用{COLOR_RESET}")
-        return None
-
-    # 根据模式选择模型
-    if get_mode() == "priority":
-        # 专一模式：选择 score 最高的模型
-        best_model = None
-        best_score = -1
-        for index, model, current_usage in available_models:
-            score = model.get("score", 0)
-            if score > best_score:
-                best_score = score
-                best_model = (index, model, current_usage)
-
-        if best_model:
-            index, model, current_usage = best_model
-            limit_count = model.get("limit_count")
-            limit_token = model.get("limit_token")
-            count_str = f"{current_usage.get('count', 0)}/{limit_count if limit_count else '∞'}"
-            token_str = f"{current_usage.get('total_tokens', 0)}/{limit_token if limit_token else '∞'}"
-            print(f"{COLOR_GREEN}使用模型 {index}：{model.get('name', 'unknown')} (score={best_score}, count={count_str}, tokens={token_str}){COLOR_RESET}")
-            return model
-    else:
-        # 轮流模式：使用轮询器选择
-        tried_count = 0
-        while tried_count < len(models):
-            index = next(model_cycle)
-            model = models[index]
-            model_name = model.get("name", "unknown")
-
-            # 检查模型是否启用
-            if not get_model_enabled(model_name):
-                # print(f"{COLOR_YELLOW}模型 {model_name} 未启用，跳过{COLOR_RESET}")
-                tried_count += 1
-                continue
-
-            # 检查是否设置了调用上限
-            limit_count = model.get("limit_count")
-            current_usage = stats.get(model_name, {"count": 0}).get("count", 0)
-            if limit_count is not None and limit_count > 0:
-                if current_usage >= limit_count:
-                    print(f"{COLOR_RED}模型 {model_name} 今日调用次数已达上限 ({current_usage}/{limit_count})，跳过{COLOR_RESET}")
-                    tried_count += 1
-                    continue
-
-            print(f"使用模型 {index}：{model_name} ({current_usage}/{limit_count if limit_count else '∞'}){COLOR_RESET}")
-            return model
-
-    # 所有模型都达到上限或未启用
-    print(f"{COLOR_RED}所有模型今日调用次数均已达上限或全部未启用{COLOR_RESET}")
-    return None
-
-
 def save_token_stats(model_name, prompt_tokens, completion_tokens, total_tokens):
-    """保存模型 token 消耗统计到 stats 目录"""
+    """保存模型 token 消耗统计"""
     try:
         os.makedirs(STATS_DIR, exist_ok=True)
         stats_file = get_stats_filename()
@@ -218,8 +308,7 @@ def save_token_stats(model_name, prompt_tokens, completion_tokens, total_tokens)
 
 def log_interaction(request_data, response_data, model_config, status_code, prompt_tokens=0, completion_tokens=0, total_tokens=0):
     """记录与模型的交互信息"""
-    # 检查日志开关是否开启
-    if not config.get("log_enabled", True):
+    if not config_manager.is_log_enabled():
         return
 
     log_entry = {
@@ -243,21 +332,232 @@ def log_interaction(request_data, response_data, model_config, status_code, prom
         print(f"写入日志失败：{e}")
 
 
+class AdminHandler:
+    """管理 API 处理器"""
+
+    def __init__(self, handler):
+        self.handler = handler
+
+    def handle_request(self, path, method):
+        """路由分发管理请求"""
+        routes = {
+            "/admin/models": self.handle_models,
+            "/admin/model/": self.handle_model_toggle,
+            "/admin/mode": self.handle_mode,
+            "/admin/log": self.handle_log,
+            "/admin/add_model": self.handle_add_model,
+            "/admin/delete_model": self.handle_delete_model,
+            "/admin/edit_model": self.handle_edit_model,
+            "/admin/model_config/": self.handle_model_config,
+        }
+
+        for route, handler in routes.items():
+            if path == route or path.startswith(route):
+                return handler(method)
+        return False
+
+    def _read_json_body(self):
+        """读取并解析 JSON 请求体"""
+        content_length = int(self.handler.headers.get("Content-Length", 0))
+        if content_length == 0:
+            return {}
+        body = self.handler.rfile.read(content_length)
+        return json.loads(body.decode("utf-8"))
+
+    def _send_json_response(self, data):
+        """发送 JSON 响应"""
+        self.handler.send_response(200)
+        self.handler.send_header("Content-Type", "application/json")
+        self.handler.end_headers()
+        try:
+            self.handler.wfile.write(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        except (ConnectionAbortedError, BrokenPipeError):
+            pass
+
+    def handle_models(self, method):
+        """处理模型状态更新"""
+        if method != "POST":
+            self.handler.send_error_response(405, "Method Not Allowed")
+            return True
+
+        try:
+            data = self._read_json_body()
+            model_name = data.get("name")
+            enabled = data.get("enabled")
+
+            if model_name is None or enabled is None:
+                self.handler.send_error_response(400, "Missing name or enabled field")
+                return True
+
+            config_manager.set_model_enabled(model_name, enabled)
+            self._send_json_response({"success": True})
+        except json.JSONDecodeError:
+            self.handler.send_error_response(400, "Invalid JSON")
+        return True
+
+    def handle_model_toggle(self, method):
+        """处理单个模型切换"""
+        if method != "POST":
+            self.handler.send_error_response(405, "Method Not Allowed")
+            return True
+
+        parts = self.handler.path.split("/")
+        if len(parts) < 4:
+            self.handler.send_error_response(400, "Invalid path")
+            return True
+
+        model_name = urllib.parse.unquote(parts[3])
+
+        try:
+            data = self._read_json_body()
+            enabled = data.get("enabled", True)
+            config_manager.set_model_enabled(model_name, enabled)
+            self._send_json_response({"success": True})
+        except json.JSONDecodeError:
+            self.handler.send_error_response(400, "Invalid JSON")
+        return True
+
+    def handle_mode(self, method):
+        """处理模式设置"""
+        if method != "POST":
+            self.handler.send_error_response(405, "Method Not Allowed")
+            return True
+
+        try:
+            data = self._read_json_body()
+            mode = data.get("mode")
+
+            if mode not in ["round", "priority"]:
+                self.handler.send_error_response(400, "Invalid mode. Must be 'round' or 'priority'")
+                return True
+
+            config_manager.set_mode(mode)
+            self._send_json_response({"success": True, "mode": mode})
+        except json.JSONDecodeError:
+            self.handler.send_error_response(400, "Invalid JSON")
+        return True
+
+    def handle_log(self, method):
+        """处理日志开关设置"""
+        if method != "POST":
+            self.handler.send_error_response(405, "Method Not Allowed")
+            return True
+
+        try:
+            data = self._read_json_body()
+            log_enabled = data.get("log_enabled")
+
+            if log_enabled is None:
+                self.handler.send_error_response(400, "Missing log_enabled field")
+                return True
+
+            config_manager.set_log_enabled(log_enabled)
+            self._send_json_response({"success": True, "log_enabled": log_enabled})
+        except json.JSONDecodeError:
+            self.handler.send_error_response(400, "Invalid JSON")
+        return True
+
+    def handle_add_model(self, method):
+        """处理添加新模型"""
+        if method != "POST":
+            self.handler.send_error_response(405, "Method Not Allowed")
+            return True
+
+        try:
+            data = self._read_json_body()
+            success, result = config_manager.add_model(data)
+            if success:
+                self._send_json_response({"success": True, "model": result})
+            else:
+                self.handler.send_error_response(400, result)
+        except json.JSONDecodeError:
+            self.handler.send_error_response(400, "Invalid JSON")
+        except Exception as e:
+            self.handler.send_error_response(500, f"Error: {str(e)}")
+        return True
+
+    def handle_delete_model(self, method):
+        """处理删除模型"""
+        if method != "POST":
+            self.handler.send_error_response(405, "Method Not Allowed")
+            return True
+
+        try:
+            data = self._read_json_body()
+            model_name = data.get("name")
+
+            if not model_name:
+                self.handler.send_error_response(400, "Missing name field")
+                return True
+
+            if config_manager.delete_model(model_name):
+                self._send_json_response({"success": True})
+            else:
+                self.handler.send_error_response(404, f"Model '{model_name}' not found")
+        except json.JSONDecodeError:
+            self.handler.send_error_response(400, "Invalid JSON")
+        except Exception as e:
+            self.handler.send_error_response(500, f"Error: {str(e)}")
+        return True
+
+    def handle_edit_model(self, method):
+        """处理编辑模型"""
+        if method != "POST":
+            self.handler.send_error_response(405, "Method Not Allowed")
+            return True
+
+        try:
+            data = self._read_json_body()
+            original_name = data.get("original_name")
+            new_name = data.get("name")
+
+            if not original_name or not new_name:
+                self.handler.send_error_response(400, "Missing original_name or name field")
+                return True
+
+            if config_manager.update_model(original_name, data):
+                self._send_json_response({"success": True})
+            else:
+                self.handler.send_error_response(404, f"Model '{original_name}' not found or name conflict")
+        except json.JSONDecodeError:
+            self.handler.send_error_response(400, "Invalid JSON")
+        except Exception as e:
+            self.handler.send_error_response(500, f"Error: {str(e)}")
+        return True
+
+    def handle_model_config(self, method):
+        """处理单个模型配置查询"""
+        parts = self.handler.path.split("/")
+        if len(parts) < 4:
+            self.handler.send_error_response(400, "Invalid path")
+            return True
+
+        model_name = urllib.parse.unquote(parts[3])
+        model_config = config_manager.get_model_config(model_name)
+
+        if model_config:
+            self._send_json_response({"success": True, "model": model_config})
+        else:
+            self.handler.send_error_response(404, f"Model '{model_name}' not found")
+        return True
+
+
 class TokenMeterHandler(BaseHTTPRequestHandler):
     """HTTP 请求处理器"""
 
+    def setup(self):
+        super().setup()
+        self.admin_handler = AdminHandler(self)
+
     def log_message(self, format, *args):
-        """自定义日志格式"""
         print(f"[{self.log_date_time_string()}] {format % args}")
 
     def log_request(self, code='-', size='-'):
-        """自定义请求日志，覆盖默认行为"""
         if self.path == "/admin/status":
-            return  # 忽略状态查询 API 请求
+            return
         print(f"[{self.log_date_time_string()}] {self.command} {self.path} {code}")
 
     def send_error_response(self, code, message):
-        """发送错误响应"""
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.end_headers()
@@ -265,55 +565,21 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         self.wfile.write(response.encode("utf-8"))
 
     def verify_auth(self):
-        """验证 Authorization 头"""
         auth_header = self.headers.get("Authorization", "")
-        
         if not auth_header:
             return False, "missing"
-        
-        # 提取 Bearer token
-        if auth_header.startswith("Bearer "):
-            token = auth_header[7:]
-        else:
-            token = auth_header
-        
-        # 检查 token 是否在授权列表中
-        auth_keys = config.get("auth_keys", [])
-        if token in auth_keys:
+
+        token = auth_header[7:] if auth_header.startswith("Bearer ") else auth_header
+        if token in config_manager.get_auth_keys():
             return True, None
-        
         return False, "invalid"
 
     def do_POST(self):
-        """处理 POST 请求"""
-        # 处理管理 API 请求
-        if self.path == "/admin/models":
-            self.handle_admin_models()
+        if self.admin_handler.handle_request(self.path, "POST"):
             return
-        elif self.path.startswith("/admin/model/"):
-            self.handle_admin_model_toggle()
-            return
-        elif self.path == "/admin/mode":
-            self.handle_admin_mode()
-            return
-        elif self.path == "/admin/log":
-            self.handle_admin_log()
-            return
-        elif self.path == "/admin/add_model":
-            self.handle_admin_add_model()
-            return
-        elif self.path == "/admin/delete_model":
-            self.handle_admin_delete_model()
-            return
-        elif self.path == "/admin/edit_model":
-            self.handle_admin_edit_model()
-            return
-
         self.handle_meter_request("POST")
 
     def do_GET(self):
-        """处理 GET 请求"""
-        # 处理管理界面请求
         if self.path == "/admin" or self.path == "/admin/":
             self.handle_admin_page()
             return
@@ -321,44 +587,34 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             self.handle_admin_status()
             return
         elif self.path.startswith("/admin/model_config/"):
-            self.handle_admin_model_config()
+            self.admin_handler.handle_model_config("GET")
             return
-
         self.handle_meter_request("GET")
 
     def handle_admin_page(self):
-        """处理管理页面请求"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
         self.send_header("Pragma", "no-cache")
         self.send_header("Expires", "0")
         self.end_headers()
-        
-        html = self.generate_admin_html()
-        self.wfile.write(html.encode("utf-8"))
-    
-    def handle_admin_status(self):
-        """处理状态查询 API"""
-        models = config.get("models", []) if config else []
-        status_data = []
+        self.wfile.write(self.generate_admin_html().encode("utf-8"))
 
-        # 读取 stats 文件
+    def handle_admin_status(self):
+        models = config_manager.get_models()
         stats = load_stats()
+        status_data = []
 
         for model in models:
             model_name = model.get("name", "unknown")
-            enabled = get_model_enabled(model_name)
+            enabled = config_manager.get_model_enabled(model_name)
             usage = stats.get(model_name, {"count": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0})
-            # 兼容旧格式
             if isinstance(usage, int):
                 usage = {"count": usage, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
-            limit_count = model.get("limit_count")
-            limit_token = model.get("limit_token")
-            score = model.get("score", 0)
 
             status_data.append({
                 "name": model_name,
+                "platform": model.get("platform", ""),
                 "model": model.get("model", ""),
                 "url": model.get("url", ""),
                 "enabled": enabled,
@@ -366,9 +622,9 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 "total_tokens": usage.get("total_tokens", 0),
                 "prompt_tokens": usage.get("prompt_tokens", 0),
                 "completion_tokens": usage.get("completion_tokens", 0),
-                "limit_count": limit_count,
-                "limit_token": limit_token,
-                "score": score
+                "limit_count": model.get("limit_count"),
+                "limit_token": model.get("limit_token"),
+                "score": model.get("score", 0)
             })
 
         self.send_response(200)
@@ -377,320 +633,13 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         try:
             self.wfile.write(json.dumps({
                 "models": status_data,
-                "mode": get_mode(),
-                "log_enabled": config.get("log_enabled", True)
+                "mode": config_manager.get_mode(),
+                "log_enabled": config_manager.is_log_enabled()
             }, ensure_ascii=False).encode("utf-8"))
-        except ConnectionAbortedError:
-            pass  # 客户端断开连接，忽略
-
-    def handle_admin_model_config(self):
-        """处理单个模型配置查询 API（包含 API Key，用于编辑）"""
-        # 从路径中提取模型名称（URL 编码的）
-        parts = self.path.split("/")
-        if len(parts) < 4:
-            self.send_error_response(400, "Invalid path")
-            return
-
-        model_name = urllib.parse.unquote(parts[3])
-
-        # 查找模型配置
-        models = config.get("models", [])
-        for model in models:
-            if model.get("name") == model_name:
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.end_headers()
-                self.wfile.write(json.dumps({
-                    "success": True,
-                    "model": {
-                        "name": model.get("name", ""),
-                        "url": model.get("url", ""),
-                        "key": model.get("key", ""),
-                        "model": model.get("model", ""),
-                        "score": model.get("score", 80),
-                        "limit_count": model.get("limit_count", 0),
-                        "limit_token": model.get("limit_token", 0),
-                        "switchon": model.get("switchon", True)
-                    }
-                }, ensure_ascii=False).encode("utf-8"))
-                return
-
-        self.send_error_response(404, f"Model '{model_name}' not found")
-
-    def handle_admin_models(self):
-        """处理模型状态更新 API"""
-        if self.command != "POST":
-            self.send_error_response(405, "Method Not Allowed")
-            return
-        
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length)
-        
-        try:
-            data = json.loads(body.decode("utf-8"))
-            model_name = data.get("name")
-            enabled = data.get("enabled")
-            
-            if model_name is None or enabled is None:
-                self.send_error_response(400, "Missing name or enabled field")
-                return
-            
-            set_model_enabled(model_name, enabled)
-            
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"success": True}, ensure_ascii=False).encode("utf-8"))
-        except json.JSONDecodeError:
-            self.send_error_response(400, "Invalid JSON")
-    
-    def handle_admin_model_toggle(self):
-        """处理单个模型切换 API"""
-        if self.command != "POST":
-            self.send_error_response(405, "Method Not Allowed")
-            return
-        
-        # 从路径中提取模型名称
-        parts = self.path.split("/")
-        if len(parts) < 4:
-            self.send_error_response(400, "Invalid path")
-            return
-        
-        model_name = urllib.parse.unquote(parts[3])
-        
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length) if content_length > 0 else b"{}"
-        
-        try:
-            data = json.loads(body.decode("utf-8"))
-            enabled = data.get("enabled", True)
-            
-            set_model_enabled(model_name, enabled)
-            
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"success": True}, ensure_ascii=False).encode("utf-8"))
-        except json.JSONDecodeError:
-            self.send_error_response(400, "Invalid JSON")
-
-    def handle_admin_mode(self):
-        """处理模式设置 API"""
-        if self.command != "POST":
-            self.send_error_response(405, "Method Not Allowed")
-            return
-
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length)
-
-        try:
-            data = json.loads(body.decode("utf-8"))
-            mode = data.get("mode")
-
-            if mode not in ["round", "priority"]:
-                self.send_error_response(400, "Invalid mode. Must be 'round' or 'priority'")
-                return
-
-            set_mode(mode)
-
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"success": True, "mode": mode}, ensure_ascii=False).encode("utf-8"))
-        except json.JSONDecodeError:
-            self.send_error_response(400, "Invalid JSON")
-
-    def handle_admin_log(self):
-        """处理日志开关设置 API"""
-        if self.command != "POST":
-            self.send_error_response(405, "Method Not Allowed")
-            return
-
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length)
-
-        try:
-            data = json.loads(body.decode("utf-8"))
-            log_enabled = data.get("log_enabled")
-
-            if log_enabled is None:
-                self.send_error_response(400, "Missing log_enabled field")
-                return
-
-            # 更新配置
-            config["log_enabled"] = log_enabled
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(config, f, ensure_ascii=False, indent=2)
-
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"success": True, "log_enabled": log_enabled}, ensure_ascii=False).encode("utf-8"))
-        except json.JSONDecodeError:
-            self.send_error_response(400, "Invalid JSON")
-
-    def handle_admin_add_model(self):
-        """处理添加新模型 API"""
-        if self.command != "POST":
-            self.send_error_response(405, "Method Not Allowed")
-            return
-
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length)
-
-        try:
-            data = json.loads(body.decode("utf-8"))
-            
-            # 验证必填字段
-            required_fields = ["name", "url", "key", "model"]
-            for field in required_fields:
-                if field not in data or not data[field]:
-                    self.send_error_response(400, f"Missing required field: {field}")
-                    return
-
-            # 检查是否已存在同名模型
-            for model in config.get("models", []):
-                if model.get("name") == data["name"]:
-                    self.send_error_response(400, f"Model '{data['name']}' already exists")
-                    return
-
-            # 构建新模型配置
-            new_model = {
-                "name": data["name"],
-                "url": data["url"],
-                "key": data["key"],
-                "model": data["model"],
-                "score": data.get("score", 80),
-                "limit_count": data.get("limit_count", 0),
-                "limit_token": data.get("limit_token", 0),
-                "switchon": data.get("switchon", True)
-            }
-
-            # 添加到配置
-            if "models" not in config:
-                config["models"] = []
-            config["models"].append(new_model)
-
-            # 保存配置
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(config, f, ensure_ascii=False, indent=2)
-
-            # 重新加载配置以更新 model_cycle
-            load_config()
-
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"success": True, "model": new_model}, ensure_ascii=False).encode("utf-8"))
-        except json.JSONDecodeError:
-            self.send_error_response(400, "Invalid JSON")
-        except Exception as e:
-            self.send_error_response(500, f"Error: {str(e)}")
-
-    def handle_admin_delete_model(self):
-        """处理删除模型 API"""
-        if self.command != "POST":
-            self.send_error_response(405, "Method Not Allowed")
-            return
-
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length)
-
-        try:
-            data = json.loads(body.decode("utf-8"))
-            model_name = data.get("name")
-
-            if not model_name:
-                self.send_error_response(400, "Missing name field")
-                return
-
-            # 查找并删除模型
-            models = config.get("models", [])
-            for i, model in enumerate(models):
-                if model.get("name") == model_name:
-                    models.pop(i)
-                    # 保存配置
-                    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                        json.dump(config, f, ensure_ascii=False, indent=2)
-                    # 重新加载配置
-                    load_config()
-                    self.send_response(200)
-                    self.send_header("Content-Type", "application/json")
-                    self.end_headers()
-                    self.wfile.write(json.dumps({"success": True}, ensure_ascii=False).encode("utf-8"))
-                    return
-
-            self.send_error_response(404, f"Model '{model_name}' not found")
-        except json.JSONDecodeError:
-            self.send_error_response(400, "Invalid JSON")
-        except Exception as e:
-            self.send_error_response(500, f"Error: {str(e)}")
-
-    def handle_admin_edit_model(self):
-        """处理编辑模型 API"""
-        if self.command != "POST":
-            self.send_error_response(405, "Method Not Allowed")
-            return
-
-        content_length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(content_length)
-
-        try:
-            data = json.loads(body.decode("utf-8"))
-            original_name = data.get("original_name")
-            new_name = data.get("name")
-
-            if not original_name or not new_name:
-                self.send_error_response(400, "Missing original_name or name field")
-                return
-
-            # 查找模型
-            models = config.get("models", [])
-            model_index = -1
-            for i, model in enumerate(models):
-                if model.get("name") == original_name:
-                    model_index = i
-                    break
-
-            if model_index == -1:
-                self.send_error_response(404, f"Model '{original_name}' not found")
-                return
-
-            # 如果名称改变了，检查新名称是否已存在
-            if new_name != original_name:
-                for model in models:
-                    if model.get("name") == new_name:
-                        self.send_error_response(400, f"Model '{new_name}' already exists")
-                        return
-
-            # 更新模型配置
-            models[model_index]["name"] = new_name
-            models[model_index]["url"] = data.get("url", models[model_index].get("url"))
-            models[model_index]["key"] = data.get("key", models[model_index].get("key"))
-            models[model_index]["model"] = data.get("model", models[model_index].get("model"))
-            models[model_index]["score"] = data.get("score", 80)
-            models[model_index]["limit_count"] = data.get("limit_count", 0)
-            models[model_index]["limit_token"] = data.get("limit_token", 0)
-            models[model_index]["switchon"] = data.get("switchon", True)
-
-            # 保存配置
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(config, f, ensure_ascii=False, indent=2)
-
-            # 重新加载配置
-            load_config()
-
-            self.send_response(200)
-            self.send_header("Content-Type", "application/json")
-            self.end_headers()
-            self.wfile.write(json.dumps({"success": True}, ensure_ascii=False).encode("utf-8"))
-        except json.JSONDecodeError:
-            self.send_error_response(400, "Invalid JSON")
-        except Exception as e:
-            self.send_error_response(500, f"Error: {str(e)}")
+        except (ConnectionAbortedError, BrokenPipeError):
+            pass
 
     def generate_admin_html(self):
-        """生成管理页面 HTML"""
         return '''<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -706,7 +655,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             padding: 20px;
         }
         .container {
-            max-width: 900px;
+            max-width: 1200px;
             margin: 0 auto;
             background: white;
             border-radius: 16px;
@@ -722,43 +671,65 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         .header h1 { font-size: 28px; margin-bottom: 8px; }
         .header p { opacity: 0.9; font-size: 14px; }
         .content { padding: 30px; }
-        .model-list { list-style: none; }
-        .model-item {
-            display: flex;
-            align-items: center;
-            justify-content: space-between;
-            padding: 20px;
-            border: 2px solid #e8ecef;
+        .model-table-container {
+            overflow-x: auto;
             border-radius: 12px;
-            margin-bottom: 15px;
-            transition: all 0.3s ease;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
         }
-        .model-item:hover {
-            border-color: #667eea;
-            box-shadow: 0 4px 15px rgba(102, 126, 234, 0.15);
+        .model-table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
         }
-        .model-info { flex: 1; }
-        .model-name {
-            font-size: 18px;
+        .model-table th {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 14px 12px;
+            text-align: left;
             font-weight: 600;
-            color: #333;
-            margin-bottom: 8px;
-            display: flex;
-            align-items: center;
-            gap: 10px;
-            flex-wrap: wrap;
+            font-size: 14px;
+            cursor: pointer;
+            user-select: none;
+            white-space: nowrap;
+            position: relative;
         }
-        .model-actions {
-            display: inline-flex;
+        .model-table th:hover {
+            background: linear-gradient(135deg, #764ba2 0%, #667eea 100%);
+        }
+        .model-table th .sort-icon {
+            margin-left: 6px;
+            opacity: 0.7;
+        }
+        .model-table th.sorted .sort-icon {
+            opacity: 1;
+        }
+        .model-table td {
+            padding: 14px 12px;
+            border-bottom: 1px solid #e8ecef;
+            font-size: 13px;
+            color: #333;
+        }
+        .model-table tr:hover {
+            background: #f8f9fa;
+        }
+        .model-table tr:last-child td {
+            border-bottom: none;
+        }
+        .model-name-cell {
+            display: flex;
             align-items: center;
             gap: 8px;
-            margin-left: 10px;
+            font-weight: 600;
         }
-        .model-actions .edit-btn,
-        .model-actions .delete-btn {
-            width: 32px;
-            height: 32px;
-            font-size: 16px;
+        .model-actions-cell {
+            display: flex;
+            gap: 6px;
+        }
+        .model-actions-cell .edit-btn,
+        .model-actions-cell .delete-btn {
+            width: 28px;
+            height: 28px;
+            font-size: 14px;
             padding: 0;
             display: flex;
             align-items: center;
@@ -809,25 +780,53 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             right: 0;
             bottom: 0;
             background-color: #ccc;
-            transition: 0.3s;
-            border-radius: 32px;
+            transition: 0.4s;
+            border-radius: 34px;
+            z-index: 1;
         }
         .toggle-slider:before {
             position: absolute;
             content: "";
-            height: 24px;
-            width: 24px;
-            left: 4px;
-            bottom: 4px;
+            height: 26px;
+            width: 26px;
+            left: 3px;
+            bottom: 3px;
             background-color: white;
-            transition: 0.3s;
+            transition: 0.4s;
             border-radius: 50%;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+            z-index: 2;
         }
         input:checked + .toggle-slider {
-            background-color: #667eea;
+            background-color: #4CAF50;
         }
         input:checked + .toggle-slider:before {
             transform: translateX(28px);
+        }
+        .toggle-switch.small {
+            display: inline-block;
+            width: 50px;
+            height: 28px;
+            margin: 0;
+            vertical-align: middle;
+        }
+        .toggle-switch.small .toggle-slider {
+            background-color: #e0e0e0 !important;
+            border-radius: 28px;
+        }
+        .toggle-switch.small .toggle-slider:before {
+            height: 22px;
+            width: 22px;
+            left: 3px;
+            bottom: 3px;
+            background-color: #fff;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        }
+        .toggle-switch.small input:checked + .toggle-slider {
+            background-color: #4CAF50 !important;
+        }
+        .toggle-switch.small input:checked + .toggle-slider:before {
+            transform: translateX(19px);
         }
         .last-update {
             text-align: center;
@@ -1088,8 +1087,16 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         .modal-footer {
             display: flex;
             gap: 10px;
-            justify-content: flex-end;
+            justify-content: space-between;
             margin-top: 20px;
+        }
+        .modal-footer-left {
+            display: flex;
+            gap: 10px;
+        }
+        .modal-footer-right {
+            display: flex;
+            gap: 10px;
         }
         .btn-cancel {
             padding: 10px 20px;
@@ -1128,17 +1135,33 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 <span class="mode-label">📌 模式：</span>
                 <select class="mode-select" id="modeSelect" onchange="changeMode()">
                     <option value="round">🔄 轮流模式 - 所有启用的模型按顺序轮流使用，均匀分配请求</option>
-                    <option value="priority">⭐ 专一模式 - 始终使用 score 权重最高的启用模型，优先保障高质量</option>
+                    <option value="priority">⭐ 专一模式 - 始终使用权重最高的启用模型，优先保障高质量</option>
                 </select>
             </div>
-            <ul class="model-list" id="modelList">
-                <li style="text-align: center; padding: 40px; color: #999;">加载中...</li>
-            </ul>
+            <div class="model-table-container">
+                <table class="model-table">
+                    <thead>
+                        <tr>
+                            <th onclick="sortTable('status')">状态 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('name')">名称 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('platform')">平台 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('model')">模型 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('score')">权重 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('count')">调用次数 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('tokens')">Token 消耗 <span class="sort-icon">🔽</span></th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modelList">
+                        <tr><td colspan="8" style="text-align: center; padding: 40px; color: #999;">加载中...</td></tr>
+                    </tbody>
+                </table>
+            </div>
             <div class="btn-container">
                 <button class="add-model-btn" onclick="showAddModal()">➕ 添加新模型</button>
                 <button class="refresh-btn" onclick="loadModels()">🔄 刷新数据</button>
                 <div class="log-section-small">
-                    <span class="log-label-small">📝 记录日志(interaction_log.jsonl)</span>
+                    <span class="log-label-small">📝 记录日志 (interaction_log.jsonl)</span>
                     <label class="toggle-switch">
                         <input type="checkbox" id="logToggle" onchange="toggleLog(this.checked)">
                         <span class="toggle-slider"></span>
@@ -1158,10 +1181,17 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             </div>
             <div class="modal-body">
                 <form id="addModelForm" onsubmit="addModel(event)">
-                    <div class="form-group">
-                        <label for="modelName">模型名称 *</label>
-                        <input type="text" id="modelName" name="name" required placeholder="例如：Qwen3.5-27B">
-                        <div class="hint">用于标识模型的名称</div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="modelName">名称 *</label>
+                            <input type="text" id="modelName" name="name" required placeholder="例如：Qwen3.5-27B">
+                            <div class="hint">用于标识模型的名称</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="modelPlatform">平台</label>
+                            <input type="text" id="modelPlatform" name="platform" placeholder="例如：OpenRouter">
+                            <div class="hint">可选，模型所属平台</div>
+                        </div>
                     </div>
                     <div class="form-group">
                         <label for="modelUrl">API 地址 *</label>
@@ -1174,7 +1204,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         <div class="hint">访问 API 所需的密钥</div>
                     </div>
                     <div class="form-group">
-                        <label for="modelModel">模型标识 *</label>
+                        <label for="modelModel">模型 *</label>
                         <input type="text" id="modelModel" name="model" required placeholder="qwen-3.5-27b">
                         <div class="hint">发送给 API 的 model 参数值</div>
                     </div>
@@ -1195,16 +1225,6 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         <input type="number" id="modelLimitToken" name="limit_token" value="0" min="0">
                         <div class="hint">0 表示不限制</div>
                     </div>
-                    <div class="form-group" style="display: flex; align-items: center; justify-content: space-between;">
-                        <div>
-                            <label for="modelSwitchon" style="font-weight: 600; color: #333;">启用模型</label>
-                            <div class="hint" style="margin-top: 4px;">启用后可参与请求轮询</div>
-                        </div>
-                        <label class="toggle-switch" style="margin: 0;">
-                            <input type="checkbox" id="modelSwitchon" name="switchon" checked>
-                            <span class="toggle-slider"></span>
-                        </label>
-                    </div>
                     <div class="modal-footer">
                         <button type="button" class="btn-cancel" onclick="closeAddModal()">取消</button>
                         <button type="submit" class="btn-submit">添加</button>
@@ -1224,10 +1244,17 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             <div class="modal-body">
                 <form id="editModelForm" onsubmit="editModel(event)">
                     <input type="hidden" id="editOriginalName">
-                    <div class="form-group">
-                        <label for="editModelName">模型名称 *</label>
-                        <input type="text" id="editModelName" name="name" required placeholder="例如：Qwen3.5-27B">
-                        <div class="hint">用于标识模型的名称</div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="editModelName">名称 *</label>
+                            <input type="text" id="editModelName" name="name" required placeholder="例如：Qwen3.5-27B">
+                            <div class="hint">用于标识模型的名称</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="editModelPlatform">平台</label>
+                            <input type="text" id="editModelPlatform" name="platform" placeholder="例如：OpenRouter">
+                            <div class="hint">可选，模型所属平台</div>
+                        </div>
                     </div>
                     <div class="form-group">
                         <label for="editModelUrl">API 地址 *</label>
@@ -1240,7 +1267,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         <div class="hint">访问 API 所需的密钥</div>
                     </div>
                     <div class="form-group">
-                        <label for="editModelModel">模型标识 *</label>
+                        <label for="editModelModel">模型 *</label>
                         <input type="text" id="editModelModel" name="model" required placeholder="qwen-3.5-27b">
                         <div class="hint">发送给 API 的 model 参数值</div>
                     </div>
@@ -1261,19 +1288,14 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         <input type="number" id="editModelLimitToken" name="limit_token" min="0">
                         <div class="hint">0 表示不限制</div>
                     </div>
-                    <div class="form-group" style="display: flex; align-items: center; justify-content: space-between;">
-                        <div>
-                            <label for="editModelSwitchon" style="font-weight: 600; color: #333;">启用模型</label>
-                            <div class="hint" style="margin-top: 4px;">启用后可参与请求轮询</div>
-                        </div>
-                        <label class="toggle-switch" style="margin: 0;">
-                            <input type="checkbox" id="editModelSwitchon" name="switchon">
-                            <span class="toggle-slider"></span>
-                        </label>
-                    </div>
                     <div class="modal-footer">
-                        <button type="button" class="btn-cancel" onclick="closeEditModal()">取消</button>
-                        <button type="submit" class="btn-submit">保存</button>
+                        <div class="modal-footer-left">
+                            <button type="button" class="btn-submit" style="background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);" onclick="duplicateModel()">复制模型</button>
+                        </div>
+                        <div class="modal-footer-right">
+                            <button type="button" class="btn-cancel" onclick="closeEditModal()">取消</button>
+                            <button type="submit" class="btn-submit">保存</button>
+                        </div>
                     </div>
                 </form>
             </div>
@@ -1291,7 +1313,6 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         }
 
         function showEditModal(modelName) {
-            // 获取完整模型配置（包含 API Key）
             const encodedName = encodeURIComponent(modelName);
             fetch("/admin/model_config/" + encodedName)
                 .then(res => res.json())
@@ -1300,13 +1321,15 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         const model = data.model;
                         document.getElementById("editOriginalName").value = model.name;
                         document.getElementById("editModelName").value = model.name;
+                        document.getElementById("editModelPlatform").value = model.platform || "";
                         document.getElementById("editModelUrl").value = model.url;
                         document.getElementById("editModelKey").value = model.key;
                         document.getElementById("editModelModel").value = model.model;
                         document.getElementById("editModelScore").value = model.score || 80;
                         document.getElementById("editModelLimitCount").value = model.limit_count || 0;
                         document.getElementById("editModelLimitToken").value = model.limit_token || 0;
-                        document.getElementById("editModelSwitchon").checked = model.switchon;
+                        // 存储原始开关状态
+                        window.editModelSwitchon = model.switchon;
                         document.getElementById("editModal").classList.add("show");
                     } else {
                         alert("获取模型信息失败：" + (data.error || "未知错误"));
@@ -1320,6 +1343,63 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         function closeEditModal() {
             document.getElementById("editModal").classList.remove("show");
             document.getElementById("editModelForm").reset();
+            window.editModelSwitchon = undefined;
+        }
+
+        function duplicateModel() {
+            const originalName = document.getElementById("editOriginalName").value;
+            let newName = generateDuplicateName(originalName);
+
+            const formData = {
+                name: newName,
+                platform: document.getElementById("editModelPlatform").value,
+                url: document.getElementById("editModelUrl").value,
+                key: document.getElementById("editModelKey").value,
+                model: document.getElementById("editModelModel").value,
+                score: parseInt(document.getElementById("editModelScore").value) || 80,
+                limit_count: parseInt(document.getElementById("editModelLimitCount").value) || 0,
+                limit_token: parseInt(document.getElementById("editModelLimitToken").value) || 0,
+                switchon: true
+            };
+
+            // 如果名称已存在，循环尝试下一个名称
+            tryDuplicate(formData, originalName);
+        }
+
+        function tryDuplicate(formData, originalName) {
+            fetch("/admin/add_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(formData)
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    closeEditModal();
+                    loadModels();
+                } else if (data.error && data.error.includes("already exists")) {
+                    // 名称已存在，尝试下一个数字
+                    let counter = parseInt(formData.name.replace(originalName + "_copy", "")) || 1;
+                    counter++;
+                    formData.name = originalName + "_copy" + counter;
+                    tryDuplicate(formData, originalName);
+                } else {
+                    alert("复制失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("复制失败：" + err);
+            });
+        }
+
+        function generateDuplicateName(originalName) {
+            let counter = 1;
+            let newName = originalName + "_copy" + counter;
+            while (currentModels.some(m => m.name === newName)) {
+                counter++;
+                newName = originalName + "_copy" + counter;
+            }
+            return newName;
         }
 
         function addModel(event) {
@@ -1327,13 +1407,14 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
 
             const formData = {
                 name: document.getElementById("modelName").value,
+                platform: document.getElementById("modelPlatform").value,
                 url: document.getElementById("modelUrl").value,
                 key: document.getElementById("modelKey").value,
                 model: document.getElementById("modelModel").value,
                 score: parseInt(document.getElementById("modelScore").value) || 80,
                 limit_count: parseInt(document.getElementById("modelLimitCount").value) || 0,
                 limit_token: parseInt(document.getElementById("modelLimitToken").value) || 0,
-                switchon: document.getElementById("modelSwitchon").checked
+                switchon: true
             };
 
             fetch("/admin/add_model", {
@@ -1361,13 +1442,17 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 .then(res => res.json())
                 .then(data => {
                     renderModels(data.models);
+                    // 如果有排序设置，重新应用排序
+                    if (sortColumn) {
+                        sortTable(sortColumn, true);
+                    }
                     updateModeSelect(data.mode);
                     updateLogToggle(data.log_enabled);
                     updateLastRefresh();
                 })
                 .catch(err => {
                     document.getElementById("modelList").innerHTML =
-                        \'<li style="text-align: center; padding: 40px; color: #c62828;">加载失败：\' + err + \'</li>\';
+                        '<li style="text-align: center; padding: 40px; color: #c62828;">加载失败：' + err + '</li>';
                 });
         }
 
@@ -1389,9 +1474,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             })
             .then(res => res.json())
             .then(data => {
-                if (data.success) {
-                    // 日志开关切换成功
-                } else {
+                if (!data.success) {
                     alert("更新失败");
                     loadModels();
                 }
@@ -1413,9 +1496,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             })
             .then(res => res.json())
             .then(data => {
-                if (data.success) {
-                    // 模式切换成功，无需额外操作，下拉列表已自动保持选中状态
-                } else {
+                if (!data.success) {
                     alert("更新失败");
                     loadModels();
                 }
@@ -1426,14 +1507,74 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             });
         }
 
-        function renderModels(models) {
-            const list = document.getElementById("modelList");
+        let currentModels = [];
+        let sortColumn = null;
+        let sortAscending = false;
+        let originalModels = [];
+
+        function sortTable(column, keepDirection = false) {
+            if (!keepDirection) {
+                if (sortColumn === column) {
+                    sortAscending = !sortAscending;
+                } else {
+                    sortColumn = column;
+                    sortAscending = true;
+                }
+            }
+
+            const getValue = (model) => {
+                switch (column) {
+                    case 'status': return model.enabled ? 1 : 0;
+                    case 'name': return model.name.toLowerCase();
+                    case 'platform': return (model.platform || "").toLowerCase();
+                    case 'model': return model.model.toLowerCase();
+                    case 'score': return model.score || 0;
+                    case 'count': return model.count || 0;
+                    case 'tokens': return model.total_tokens || 0;
+                    default: return 0;
+                }
+            };
+
+            // 从原始数据排序
+            currentModels = [...originalModels];
+            currentModels.sort((a, b) => {
+                const aVal = getValue(a);
+                const bVal = getValue(b);
+                if (aVal < bVal) return sortAscending ? -1 : 1;
+                if (aVal > bVal) return sortAscending ? 1 : -1;
+                return 0;
+            });
+
+            renderModels(currentModels, false);
+            updateSortIcons();
+        }
+
+        function updateSortIcons() {
+            document.querySelectorAll('.model-table th').forEach((th, index) => {
+                th.classList.remove('sorted');
+                const icon = th.querySelector('.sort-icon');
+                if (icon) {
+                    const columns = ['status', 'name', 'platform', 'model', 'score', 'count', 'tokens'];
+                    if (columns[index] === sortColumn) {
+                        th.classList.add('sorted');
+                        icon.textContent = sortAscending ? '🔼' : '🔽';
+                    } else {
+                        icon.textContent = '🔽';
+                    }
+                }
+            });
+        }
+
+        function renderModels(models, saveOriginal = true) {
+            if (saveOriginal) {
+                originalModels = [...models];
+            }
+            const tbody = document.getElementById("modelList");
             if (models.length === 0) {
-                list.innerHTML = \'<li style="text-align: center; padding: 40px; color: #999;">暂无模型配置</li>\';
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 40px; color: #999;">暂无模型配置</td></tr>';
                 return;
             }
 
-            // 格式化数字：大于 1 亿用 M，大于 10 万用 K
             function formatNumber(num) {
                 if (num >= 100000000) {
                     return (num / 100000000).toFixed(2) + "M";
@@ -1443,7 +1584,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 return num.toString();
             }
 
-            list.innerHTML = models.map(model => {
+            tbody.innerHTML = models.map(model => {
                 const countPercent = model.limit_count && model.limit_count > 0 ? (model.count / model.limit_count * 100) : 0;
                 let countClass = "usage-normal";
                 if (model.limit_count && model.limit_count > 0 && countPercent >= 80) countClass = "usage-danger";
@@ -1456,41 +1597,44 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 if (model.limit_token && model.limit_token > 0 && tokenPercent >= 80) tokenClass = "usage-danger";
                 else if (model.limit_token && model.limit_token > 0 && tokenPercent >= 50) tokenClass = "usage-warning";
 
-                const tokenText = model.limit_token && model.limit_token > 0 
-                    ? `${formatNumber(model.total_tokens)}/${formatNumber(model.limit_token)}` 
+                const tokenText = model.limit_token && model.limit_token > 0
+                    ? `${formatNumber(model.total_tokens)}/${formatNumber(model.limit_token)}`
                     : `${formatNumber(model.total_tokens)}/∞`;
 
                 return `
-                <li class="model-item">
-                    <div class="model-info">
-                        <div class="model-name">
-                            <span class="status-indicator ${model.enabled ? "status-enabled" : "status-disabled"}"></span>
+                <tr>
+                    <td>
+                        <label class="toggle-switch small" style="margin: 0;">
+                            <input type="checkbox" ${model.enabled ? "checked" : ""}
+                                   onchange="toggleModel('${escapeHtml(model.name)}', this.checked)">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </td>
+                    <td>
+                        <div class="model-name-cell">
                             ${escapeHtml(model.name)}
-                            <div class="model-actions">
-                                <button class="edit-btn" onclick="showEditModal(\'${escapeHtml(model.name)}\')" title="编辑模型">
-                                    ✏️
-                                </button>
-                                <button class="delete-btn" onclick="deleteModel(\'${escapeHtml(model.name)}\')" title="删除模型">
-                                    🗑️
-                                </button>
-                            </div>
                         </div>
-                        <div class="model-details">
-                            <span>📦 ${escapeHtml(model.model)}</span>
-                            <span>🔗 ${escapeUrl(model.url)}</span>
-                            <span>⭐ 权重：${model.score || 0}</span>
+                    </td>
+                    <td>
+                        <div style="color: #666; font-size: 13px;">${escapeHtml(model.platform || "-")}</div>
+                    </td>
+                    <td>
+                        <div style="color: #666; font-size: 13px;">${escapeHtml(model.model)}</div>
+                    </td>
+                    <td>⭐ ${model.score || 0}</td>
+                    <td>
+                        <span class="usage-badge ${countClass}" title="${countText}">${countText}</span>
+                    </td>
+                    <td>
+                        <span class="usage-badge ${tokenClass}" title="${tokenText}">${tokenText}</span>
+                    </td>
+                    <td>
+                        <div class="model-actions-cell">
+                            <button class="edit-btn" onclick="showEditModal('${escapeHtml(model.name)}')" title="编辑模型">✏️</button>
+                            <button class="delete-btn" onclick="deleteModel('${escapeHtml(model.name)}')" title="删除模型">🗑️</button>
                         </div>
-                        <div class="model-details" style="margin-top: 8px;">
-                            <span class="usage-badge ${countClass}">📊 调用：${countText}</span>
-                            <span class="usage-badge ${tokenClass}">🔥 Token：${tokenText}</span>
-                        </div>
-                    </div>
-                    <label class="toggle-switch">
-                        <input type="checkbox" ${model.enabled ? "checked" : ""}
-                               onchange="toggleModel(\'${escapeHtml(model.name)}\', this.checked)">
-                        <span class="toggle-slider"></span>
-                    </label>
-                </li>
+                    </td>
+                </tr>
                 `;
             }).join("");
         }
@@ -1503,9 +1647,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             })
             .then(res => res.json())
             .then(data => {
-                if (data.success) {
-                    loadModels();
-                } else {
+                if (!data.success) {
                     alert("更新失败");
                     loadModels();
                 }
@@ -1528,9 +1670,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             })
             .then(res => res.json())
             .then(data => {
-                if (data.success) {
-                    loadModels();
-                } else {
+                if (!data.success) {
                     alert("删除失败：" + (data.error || "未知错误"));
                 }
             })
@@ -1546,13 +1686,14 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             const formData = {
                 original_name: originalName,
                 name: document.getElementById("editModelName").value,
+                platform: document.getElementById("editModelPlatform").value,
                 url: document.getElementById("editModelUrl").value,
                 key: document.getElementById("editModelKey").value,
                 model: document.getElementById("editModelModel").value,
                 score: parseInt(document.getElementById("editModelScore").value) || 80,
                 limit_count: parseInt(document.getElementById("editModelLimitCount").value) || 0,
                 limit_token: parseInt(document.getElementById("editModelLimitToken").value) || 0,
-                switchon: document.getElementById("editModelSwitchon").checked
+                switchon: window.editModelSwitchon !== undefined ? window.editModelSwitchon : true
             };
 
             fetch("/admin/edit_model", {
@@ -1563,7 +1704,6 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             .then(res => res.json())
             .then(data => {
                 if (data.success) {
-                    alert("模型信息已更新！");
                     closeEditModal();
                     loadModels();
                 } else {
@@ -1577,16 +1717,16 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
 
         function updateLastRefresh() {
             const now = new Date();
-            document.getElementById("lastUpdate").textContent = 
+            document.getElementById("lastUpdate").textContent =
                 "最后更新：" + now.toLocaleTimeString("zh-CN");
         }
-        
+
         function escapeHtml(text) {
             const div = document.createElement("div");
             div.textContent = text;
             return div.innerHTML;
         }
-        
+
         function escapeUrl(url) {
             try {
                 const parsed = new URL(url);
@@ -1595,24 +1735,18 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 return url;
             }
         }
-        
-        // 自动刷新
+
         setInterval(loadModels, 3000);
-        
-        // 页面加载时获取数据
         loadModels();
     </script>
 </body>
 </html>'''
 
     def handle_meter_request(self, method):
-        """处理代理请求，透传到后端"""
-        # 检查路径，必须以 /v1 开头
         if not self.path.startswith("/v1"):
             self.send_error_response(404, "Not Found")
             return
 
-        # 健康检查
         if self.path == "/health":
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -1620,343 +1754,256 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             self.wfile.write(b'{"status": "ok"}')
             return
 
-        # 验证 Authorization
         auth_valid, auth_error = self.verify_auth()
-
         if not auth_valid:
-            if auth_error == "missing":
-                self.send_error_response(401, "Unauthorized")
-            else:
-                self.send_error_response(403, "Forbidden")
+            self.send_error_response(401 if auth_error == "missing" else 403,
+                                     "Unauthorized" if auth_error == "missing" else "Forbidden")
             return
 
-        # 读取请求体（如果有）
         body = None
         client_request = None
         stream_mode = False
+
         if method == "POST":
             content_length = int(self.headers.get("Content-Length", 0))
             body = self.rfile.read(content_length)
-
             try:
                 client_request = json.loads(body.decode("utf-8"))
-                # 检查是否为流式请求
                 stream_mode = client_request.get("stream", False)
             except json.JSONDecodeError:
                 self.send_error_response(400, "Invalid JSON")
                 return
 
-        # 构建转发请求（仅 POST 且需要修改 body 的情况）
-        forward_request = None
-        request_body = body
-        if method == "POST" and client_request:
-            # 保留用户原始请求，仅修改 model 字段
-            forward_request = client_request.copy()
-            request_body = None  # 将在循环中根据模型重新构建
-
-        # 尝试多个模型直到成功
+        forward_request = client_request.copy() if client_request else None
         last_error = None
         retry_count = 0
+        start_time = time.time()
+
         while True:
-            print(f"{COLOR_PURPLE}[访问开始] 请求：{self.command} {self.path}, stream={stream_mode}, 重试次数：{retry_count}{COLOR_RESET}")
+            
 
-            # 获取下一个可用的模型
-            model_config = get_next_model()
+            model_config = config_manager.get_next_model()
             if not model_config:
-                if last_error:
-                    self.send_error_response(502, f"All models failed: {last_error}")
-                else:
-                    self.send_error_response(503, "No models configured")
-                print(f"{COLOR_RED}[访问结束] 请求：{self.command} {self.path}, 结果：无可用模型{COLOR_RESET}")
+                self.send_error_response(502 if last_error else 503,
+                                         f"All models failed: {last_error}" if last_error else "No models configured")
+                print(f"{COLOR_RED}[访问失败] 无可用模型{COLOR_RESET}")
                 return
-
-            # 更新请求体中的 model 字段
+            
+            print(f"{COLOR_PURPLE}[访问开始] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} {'流式' if stream_mode else '非流式'} [{retry_count}]{COLOR_RESET}")
+            
             if forward_request:
                 forward_request["model"] = model_config["model"]
-                request_body = json.dumps(forward_request, ensure_ascii=False).encode("utf-8")
 
-            # 解析目标 URL
             parsed_url = urllib.parse.urlparse(model_config["url"])
             host = parsed_url.hostname
             port = parsed_url.port or (443 if parsed_url.scheme == "https" else 80)
             base_path = parsed_url.path.rstrip("/")
-            # 拼接完整路径：去掉 /v1 前缀，保留查询参数
-            path_parts = self.path.split("?")
-            backend_path = base_path + path_parts[0][3:]  # 去掉 /v1 前缀
-            if len(path_parts) > 1:
-                backend_path += "?" + path_parts[1]  # 保留查询参数
 
-            # 创建连接
-            if parsed_url.scheme == "https":
-                conn = http.client.HTTPSConnection(host, port, timeout=30)
-            else:
-                conn = http.client.HTTPConnection(host, port, timeout=30)
+            path_parts = self.path.split("?")
+            backend_path = base_path + path_parts[0][3:]
+            if len(path_parts) > 1:
+                backend_path += "?" + path_parts[1]
+
+            conn = http.client.HTTPSConnection(host, port, timeout=30) if parsed_url.scheme == "https" \
+                else http.client.HTTPConnection(host, port, timeout=30)
 
             try:
-                # 构建请求头
-                headers = {
-                    "Authorization": f"Bearer {model_config['key']}"
-                }
+                headers = {"Authorization": f"Bearer {model_config['key']}"}
                 if method == "POST":
                     headers["Content-Type"] = "application/json"
 
-                # 发送请求到后端
-                conn.request(
-                    method,
-                    backend_path,
-                    body=request_body if method == "POST" else None,
-                    headers=headers
-                )
-
-                # 获取响应
+                request_body = json.dumps(forward_request, ensure_ascii=False).encode("utf-8") if forward_request else None
+                conn.request(method, backend_path, body=request_body, headers=headers)
                 response = conn.getresponse()
 
-                # 如果后端返回成功，处理响应并返回
                 if response.status == 200:
                     if stream_mode:
-                        # 流式模式：逐块转发响应
-                        self.send_response(response.status)
-                        self.send_header("Content-Type", "text/event-stream")
-                        self.send_header("Cache-Control", "no-cache")
-                        self.send_header("Connection", "close")  # 流式结束后关闭连接
-                        self.send_header("X-Accel-Buffering", "no")
-                        self.end_headers()
-
-                        # 逐块读取并转发，同时收集所有 chunk 用于日志
-                        chunks = []
-                        try:
-                            while True:
-                                chunk = response.read(8192)
-                                if not chunk:
-                                    break
-                                chunks.append(chunk)
-                                self.wfile.write(chunk)
-                                self.wfile.flush()
-                        except Exception as stream_err:
-                            print(f"流式传输中断：{stream_err}")
-
-                        # 解析流式响应，提取 usage 信息并合并成完整 JSON
-                        full_response = b"".join(chunks).decode("utf-8", errors="ignore")
-                        prompt_tokens = 0
-                        completion_tokens = 0
-                        total_tokens = 0
-                        merged_content = ""
-                        merged_reasoning_content = ""
-                        merged_tool_calls = {}  # 按 index 存储工具调用
-                        last_chunk_data = None
-                        finish_reason = "stop"
-
-                        # 解析 SSE 格式的数据行
-                        try:
-                            for line in full_response.split("\n"):
-                                line = line.strip()
-                                if line.startswith("data: "):
-                                    data_str = line[6:]
-                                    if data_str == "[DONE]":
-                                        continue
-                                    try:
-                                        data = json.loads(data_str)
-                                        last_chunk_data = data
-                                        # 累加 usage 信息（通常在最后一个 chunk 中）
-                                        if "usage" in data and data["usage"]:
-                                            usage = data["usage"]
-                                            prompt_tokens = usage.get("prompt_tokens", 0)
-                                            completion_tokens = usage.get("completion_tokens", 0)
-                                            total_tokens = usage.get("total_tokens", 0)
-                                        # 合并内容
-                                        if "choices" in data and len(data["choices"]) > 0:
-                                            choice = data["choices"][0]
-                                            delta = choice.get("delta", {})
-                                            
-                                            # 合并 content
-                                            if delta.get("content"):
-                                                merged_content += delta["content"]
-                                            
-                                            # 合并 reasoning_content
-                                            if delta.get("reasoning_content"):
-                                                merged_reasoning_content += delta["reasoning_content"]
-                                            
-                                            # 合并 tool_calls
-                                            if delta.get("tool_calls"):
-                                                for tc in delta["tool_calls"]:
-                                                    idx = tc.get("index", 0)
-                                                    if idx not in merged_tool_calls:
-                                                        merged_tool_calls[idx] = {
-                                                            "id": tc.get("id", ""),
-                                                            "type": tc.get("type", "function"),
-                                                            "function": {"name": "", "arguments": ""}
-                                                        }
-                                                    if tc.get("id"):
-                                                        merged_tool_calls[idx]["id"] = tc["id"]
-                                                    if tc.get("type"):
-                                                        merged_tool_calls[idx]["type"] = tc["type"]
-                                                    if tc.get("function"):
-                                                        if tc["function"].get("name"):
-                                                            merged_tool_calls[idx]["function"]["name"] = tc["function"]["name"]
-                                                        if tc["function"].get("arguments"):
-                                                            merged_tool_calls[idx]["function"]["arguments"] += tc["function"]["arguments"]
-                                            
-                                            # 获取 finish_reason
-                                            if choice.get("finish_reason"):
-                                                finish_reason = choice["finish_reason"]
-                                    except json.JSONDecodeError:
-                                        continue
-                        except Exception as e:
-                            print(f"解析流式响应失败：{e}")
-
-                        # 构建合并后的完整响应对象
-                        merged_response = {"streamed": True}
-                        if last_chunk_data:
-                            merged_response["id"] = last_chunk_data.get("id", "")
-                            merged_response["object"] = "chat.completion"
-                            merged_response["created"] = last_chunk_data.get("created", 0)
-                            merged_response["model"] = last_chunk_data.get("model", "")
-                            
-                            # 构建 message
-                            message = {
-                                "role": "assistant",
-                                "content": merged_content
-                            }
-                            if merged_reasoning_content:
-                                message["reasoning_content"] = merged_reasoning_content
-                            
-                            # 添加工具调用
-                            if merged_tool_calls:
-                                message["tool_calls"] = [
-                                    {
-                                        "id": tc["id"],
-                                        "type": tc["type"],
-                                        "function": {
-                                            "name": tc["function"]["name"],
-                                            "arguments": tc["function"]["arguments"]
-                                        }
-                                    }
-                                    for tc in merged_tool_calls.values()
-                                ]
-                            
-                            merged_response["choices"] = [{
-                                "index": 0,
-                                "message": message,
-                                "finish_reason": finish_reason
-                            }]
-                            merged_response["usage"] = {
-                                "prompt_tokens": prompt_tokens,
-                                "completion_tokens": completion_tokens,
-                                "total_tokens": total_tokens
-                            }
-
-                        # 保存 token 统计
-                        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
-
-                        # 记录日志
-                        log_interaction(
-                            forward_request if client_request else {"method": method},
-                            merged_response,
-                            model_config,
-                            response.status,
-                            prompt_tokens,
-                            completion_tokens,
-                            total_tokens
-                        )
-
-                        # 流式传输完成后确保数据发送完毕
-                        try:
-                            self.wfile.flush()
-                        except:
-                            pass
+                        self._handle_stream_response(response, model_config, forward_request)
                     else:
-                        # 非流式模式：一次性读取完整响应
-                        response_body = response.read()
-
-                        # 解析响应数据用于日志
-                        response_data = None
-                        prompt_tokens = 0
-                        completion_tokens = 0
-                        total_tokens = 0
-                        try:
-                            response_data = json.loads(response_body.decode("utf-8"))
-                            # 提取 token 使用情况
-                            usage = response_data.get("usage", {})
-                            if usage:
-                                prompt_tokens = usage.get("prompt_tokens", 0)
-                                completion_tokens = usage.get("completion_tokens", 0)
-                                total_tokens = usage.get("total_tokens", 0)
-                        except:
-                            response_data = {"raw": response_body.decode("utf-8", errors="ignore")}
-
-                        # 保存 token 统计
-                        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
-
-                        # 记录交互信息
-                        log_data = forward_request if method == "POST" and client_request else {"method": method}
-                        log_interaction(log_data, response_data, model_config, response.status, prompt_tokens, completion_tokens, total_tokens)
-
-                        # 返回响应给客户端
-                        self.send_response(response.status)
-
-                        # 复制响应头
-                        for header, value in response.getheaders():
-                            if header.lower() not in ["transfer-encoding", "connection"]:
-                                self.send_header(header, value)
-
-                        self.end_headers()
-                        self.wfile.write(response_body)
+                        self._handle_normal_response(response, model_config, forward_request)
 
                     conn.close()
-                    print(f"{COLOR_GREEN}[访问结束] 请求：{self.command} {self.path}, 结果：成功，模型：{model_config['name']}{COLOR_RESET}")
-                    return  # 成功返回
+                    elapsed = time.time() - start_time
+                    print(f"{COLOR_GREEN}[访问结束] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 成功 {elapsed:.2f}s{COLOR_RESET}")
+                    return
                 else:
-                    # 后端返回错误，记录并尝试下一个模型
                     last_error = f"Model {model_config['name']} returned {response.status}"
                     response_body = response.read().decode('utf-8', errors='ignore')
-                    print(f"{COLOR_RED}模型 {model_config['name']} 返回错误：{response.status}{response_body}{COLOR_RESET}")
+                    elapsed = time.time() - start_time
+                    print(f"{COLOR_RED}[访问异常] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 返回错误：{response.status}{response_body} {elapsed:.2f}s{COLOR_RESET}")
                     conn.close()
                     retry_count += 1
-                    continue
 
             except Exception as e:
-                # 连接或请求失败，尝试下一个模型
                 last_error = str(e)
-                print(f"{COLOR_RED}模型 {model_config['name']} 请求失败：{e}{COLOR_RESET}")
+                elapsed = time.time() - start_time
+                print(f"{COLOR_RED}[访问异常] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 请求失败：{e} {elapsed:.2f}s{COLOR_RESET}")
                 conn.close()
                 retry_count += 1
-                continue
+
+    def _handle_stream_response(self, response, model_config, request_data):
+        """处理流式响应"""
+        self.send_response(response.status)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("Connection", "close")
+        self.send_header("X-Accel-Buffering", "no")
+        self.end_headers()
+
+        chunks = []
+        try:
+            while True:
+                chunk = response.read(8192)
+                if not chunk:
+                    break
+                chunks.append(chunk)
+                self.wfile.write(chunk)
+                self.wfile.flush()
+        except Exception as stream_err:
+            print(f"流式传输中断：{stream_err}")
+
+        full_response = b"".join(chunks).decode("utf-8", errors="ignore")
+        prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
+        merged_content, merged_reasoning_content = "", ""
+        merged_tool_calls = {}
+        last_chunk_data = None
+        finish_reason = "stop"
+
+        for line in full_response.split("\n"):
+            line = line.strip()
+            if line.startswith("data: "):
+                data_str = line[6:]
+                if data_str == "[DONE]":
+                    continue
+                try:
+                    data = json.loads(data_str)
+                    last_chunk_data = data
+
+                    if "usage" in data and data["usage"]:
+                        usage = data["usage"]
+                        prompt_tokens = usage.get("prompt_tokens", 0)
+                        completion_tokens = usage.get("completion_tokens", 0)
+                        total_tokens = usage.get("total_tokens", 0)
+
+                    if "choices" in data and len(data["choices"]) > 0:
+                        choice = data["choices"][0]
+                        delta = choice.get("delta", {})
+
+                        if delta.get("content"):
+                            merged_content += delta["content"]
+                        if delta.get("reasoning_content"):
+                            merged_reasoning_content += delta["reasoning_content"]
+
+                        if delta.get("tool_calls"):
+                            for tc in delta["tool_calls"]:
+                                idx = tc.get("index", 0)
+                                if idx not in merged_tool_calls:
+                                    merged_tool_calls[idx] = {
+                                        "id": tc.get("id", ""),
+                                        "type": tc.get("type", "function"),
+                                        "function": {"name": "", "arguments": ""}
+                                    }
+                                if tc.get("id"):
+                                    merged_tool_calls[idx]["id"] = tc["id"]
+                                if tc.get("type"):
+                                    merged_tool_calls[idx]["type"] = tc["type"]
+                                if tc.get("function"):
+                                    if tc["function"].get("name"):
+                                        merged_tool_calls[idx]["function"]["name"] = tc["function"]["name"]
+                                    if tc["function"].get("arguments"):
+                                        merged_tool_calls[idx]["function"]["arguments"] += tc["function"]["arguments"]
+
+                        if choice.get("finish_reason"):
+                            finish_reason = choice["finish_reason"]
+                except json.JSONDecodeError:
+                    continue
+
+        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
+
+        message = {"role": "assistant", "content": merged_content}
+        if merged_reasoning_content:
+            message["reasoning_content"] = merged_reasoning_content
+        if merged_tool_calls:
+            message["tool_calls"] = [
+                {"id": tc["id"], "type": tc["type"], "function": {"name": tc["function"]["name"], "arguments": tc["function"]["arguments"]}}
+                for tc in merged_tool_calls.values()
+            ]
+
+        merged_response = {
+            "streamed": True,
+            "id": last_chunk_data.get("id", "") if last_chunk_data else "",
+            "object": "chat.completion",
+            "created": last_chunk_data.get("created", 0) if last_chunk_data else 0,
+            "model": last_chunk_data.get("model", "") if last_chunk_data else "",
+            "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+            "usage": {"prompt_tokens": prompt_tokens, "completion_tokens": completion_tokens, "total_tokens": total_tokens}
+        }
+
+        log_interaction(request_data, merged_response, model_config, response.status,
+                       prompt_tokens, completion_tokens, total_tokens)
+        try:
+            self.wfile.flush()
+        except:
+            pass
+
+    def _handle_normal_response(self, response, model_config, request_data):
+        """处理普通响应"""
+        response_body = response.read()
+        prompt_tokens, completion_tokens, total_tokens = 0, 0, 0
+        response_data = None
+
+        try:
+            response_data = json.loads(response_body.decode("utf-8"))
+            usage = response_data.get("usage", {})
+            if usage:
+                prompt_tokens = usage.get("prompt_tokens", 0)
+                completion_tokens = usage.get("completion_tokens", 0)
+                total_tokens = usage.get("total_tokens", 0)
+        except:
+            response_data = {"raw": response_body.decode("utf-8", errors="ignore")}
+
+        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
+        log_interaction(request_data, response_data, model_config, response.status,
+                       prompt_tokens, completion_tokens, total_tokens)
+
+        self.send_response(response.status)
+        for header, value in response.getheaders():
+            if header.lower() not in ["transfer-encoding", "connection"]:
+                self.send_header(header, value)
+        self.end_headers()
+        self.wfile.write(response_body)
 
 
 def main():
-    """主函数"""
-    # 加载配置
+    global config_manager
+
     try:
-        load_config()
+        config_manager = ConfigManager()
     except FileNotFoundError:
         print(f"错误：配置文件 {CONFIG_FILE} 不存在")
         return
     except json.JSONDecodeError:
         print(f"错误：配置文件 {CONFIG_FILE} 格式不正确")
         return
-    
-    # 获取监听端口
-    port = config.get("listen_port", 9999)
-    
-    # 创建服务器
-    server = HTTPServer(("", port), TokenMeterHandler)
-    
+
+    port = config_manager.get_listen_port()
+    server = ThreadingHTTPServer(("", port), TokenMeterHandler)
+
     hostname = socket.gethostname()
-    ip_list = socket.gethostbyname_ex(hostname)
-    ip = ip_list[2][0]
-    
+    ip = socket.gethostbyname_ex(hostname)[2][0]
+
     print(f"Token Meter 启动成功")
     print("===== 使用配置 =====")
     print("在其他工具中配置以下信息以使用本服务：")
     print(f"  - url: http://{ip}:{port}/v1")
-    print(f"  - key: {config.get('auth_keys', [''])[0] if config.get('auth_keys') else '无'}")
+    print(f"  - key: {config_manager.get_auth_keys()[0] if config_manager.get_auth_keys() else '无'}")
     print(f"  - model: all")
     print("")
     print("===== 管理页面 =====")
     print(f"浏览器访问：http://{ip}:{port}/admin")
     print("")
     print("按 Ctrl+C 停止服务")
-    
+
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -1966,42 +2013,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
-
-'''
-curl http://192.168.1.18:9999/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "Accept: text/event-stream" \
-  -H "Authorization: Bearer cc-1234567890" \
-  -d '{
-  "model": "all",
-  "messages": [
-    {
-      "role": "user",
-      "content": "你好"
-    }
-  ],
-  "stream": true,
-  "reasoning": {
-    "enabled": false
-  }
-}' \
---no-buffer
-
-curl http://192.168.1.18:9999/v1/chat/completions \
-  -H "Content-Type: application/json" \
-  -H "Authorization: Bearer cc-1234567890" \
-  -d '{
-  "model": "all",
-  "messages": [
-    {
-      "role": "user",
-      "content": "你好"
-    }
-  ],
-  "stream": false,
-  "reasoning": {
-    "enabled": false
-  }
-}'
-'''
