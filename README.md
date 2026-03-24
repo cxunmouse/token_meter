@@ -11,6 +11,7 @@
 - 📊 **调用统计** - 实时记录每个模型的调用次数和 Token 消耗（prompt/completion/total）
 - 🎯 **调用限制** - 支持按 **调用次数** 或 **Token 消耗** 设置每日上限
 - 🚀 **Web 管理后台** - 美观的管理界面，实时查看和切换模型状态、日志开关
+- ✏️ **模型管理** - 支持在线添加、编辑、删除模型配置，无需手动修改配置文件
 - 🔐 **认证保护** - 支持 Bearer Token 认证
 - 📝 **交互日志** - 可开关的日志功能，记录所有请求和响应的详细信息
 
@@ -126,8 +127,23 @@ curl -X POST http://localhost:9999/v1/chat/completions \
 | `/admin/status` | GET | 获取所有模型状态 |
 | `/admin/models` | POST | 批量更新模型启用状态 |
 | `/admin/model/{name}` | POST | 切换单个模型状态 |
+| `/admin/model_config/{name}` | GET | 获取单个模型完整配置（含 API Key） |
+| `/admin/add_model` | POST | 添加新模型 |
+| `/admin/edit_model` | POST | 编辑现有模型 |
+| `/admin/delete_model` | POST | 删除模型 |
 | `/admin/mode` | POST | 切换调度模式 |
 | `/admin/log` | POST | 切换交互日志开关 |
+
+### Web 管理界面功能
+
+- **模型列表** - 显示所有模型的名称、API 端点、权重、调用统计等信息
+- **启用/禁用** - 通过切换开关快速启用或禁用模型
+- **编辑模型** - 点击 ✏️ 按钮修改模型配置（名称、URL、Key、权重等）
+- **删除模型** - 点击 🗑️ 按钮删除模型（需二次确认）
+- **添加模型** - 点击 ➕ 按钮添加新模型配置
+- **刷新数据** - 点击 🔄 按钮手动刷新模型状态
+- **模式切换** - 在轮流模式和专一模式之间切换
+- **日志开关** - 控制是否记录交互日志
 
 ## 📁 项目结构
 
@@ -137,8 +153,9 @@ token-meter/
 ├── config.json          # 配置文件（包含模型状态、模式、日志开关等）
 ├── config.json.example  # 配置示例（请复制并修改）
 ├── interaction_log.jsonl # 交互日志（当 log_enabled 启用时）
-└── stats/               # 每日统计目录
-    └── stats_2026-03-21.json  # 包含 count、prompt_tokens、completion_tokens、total_tokens
+├── stats/               # 每日统计目录
+│   └── stats_2026-03-21.json  # 包含 count、prompt_tokens、completion_tokens、total_tokens
+└── imgs/                # 文档图片目录
 ```
 
 ## 🔒 安全提示

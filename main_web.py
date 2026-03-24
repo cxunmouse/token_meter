@@ -176,9 +176,8 @@ def get_next_model():
 
             # 检查是否设置了调用上限
             limit_count = model.get("limit_count")
-            current_usage = 0
-            if limit_count is not None:
-                current_usage = get_model_daily_usage(model_name)
+            current_usage = stats.get(model_name, {"count": 0}).get("count", 0)
+            if limit_count is not None and limit_count > 0:
                 if current_usage >= limit_count:
                     print(f"{COLOR_RED}模型 {model_name} 今日调用次数已达上限 ({current_usage}/{limit_count})，跳过{COLOR_RESET}")
                     tried_count += 1
@@ -300,6 +299,15 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         elif self.path == "/admin/log":
             self.handle_admin_log()
             return
+        elif self.path == "/admin/add_model":
+            self.handle_admin_add_model()
+            return
+        elif self.path == "/admin/delete_model":
+            self.handle_admin_delete_model()
+            return
+        elif self.path == "/admin/edit_model":
+            self.handle_admin_edit_model()
+            return
 
         self.handle_meter_request("POST")
 
@@ -312,7 +320,10 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         elif self.path == "/admin/status":
             self.handle_admin_status()
             return
-        
+        elif self.path.startswith("/admin/model_config/"):
+            self.handle_admin_model_config()
+            return
+
         self.handle_meter_request("GET")
 
     def handle_admin_page(self):
@@ -371,7 +382,41 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             }, ensure_ascii=False).encode("utf-8"))
         except ConnectionAbortedError:
             pass  # 客户端断开连接，忽略
-    
+
+    def handle_admin_model_config(self):
+        """处理单个模型配置查询 API（包含 API Key，用于编辑）"""
+        # 从路径中提取模型名称（URL 编码的）
+        parts = self.path.split("/")
+        if len(parts) < 4:
+            self.send_error_response(400, "Invalid path")
+            return
+
+        model_name = urllib.parse.unquote(parts[3])
+
+        # 查找模型配置
+        models = config.get("models", [])
+        for model in models:
+            if model.get("name") == model_name:
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.end_headers()
+                self.wfile.write(json.dumps({
+                    "success": True,
+                    "model": {
+                        "name": model.get("name", ""),
+                        "url": model.get("url", ""),
+                        "key": model.get("key", ""),
+                        "model": model.get("model", ""),
+                        "score": model.get("score", 80),
+                        "limit_count": model.get("limit_count", 0),
+                        "limit_token": model.get("limit_token", 0),
+                        "switchon": model.get("switchon", True)
+                    }
+                }, ensure_ascii=False).encode("utf-8"))
+                return
+
+        self.send_error_response(404, f"Model '{model_name}' not found")
+
     def handle_admin_models(self):
         """处理模型状态更新 API"""
         if self.command != "POST":
@@ -484,6 +529,166 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         except json.JSONDecodeError:
             self.send_error_response(400, "Invalid JSON")
 
+    def handle_admin_add_model(self):
+        """处理添加新模型 API"""
+        if self.command != "POST":
+            self.send_error_response(405, "Method Not Allowed")
+            return
+
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length)
+
+        try:
+            data = json.loads(body.decode("utf-8"))
+            
+            # 验证必填字段
+            required_fields = ["name", "url", "key", "model"]
+            for field in required_fields:
+                if field not in data or not data[field]:
+                    self.send_error_response(400, f"Missing required field: {field}")
+                    return
+
+            # 检查是否已存在同名模型
+            for model in config.get("models", []):
+                if model.get("name") == data["name"]:
+                    self.send_error_response(400, f"Model '{data['name']}' already exists")
+                    return
+
+            # 构建新模型配置
+            new_model = {
+                "name": data["name"],
+                "url": data["url"],
+                "key": data["key"],
+                "model": data["model"],
+                "score": data.get("score", 80),
+                "limit_count": data.get("limit_count", 0),
+                "limit_token": data.get("limit_token", 0),
+                "switchon": data.get("switchon", True)
+            }
+
+            # 添加到配置
+            if "models" not in config:
+                config["models"] = []
+            config["models"].append(new_model)
+
+            # 保存配置
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(config, f, ensure_ascii=False, indent=2)
+
+            # 重新加载配置以更新 model_cycle
+            load_config()
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True, "model": new_model}, ensure_ascii=False).encode("utf-8"))
+        except json.JSONDecodeError:
+            self.send_error_response(400, "Invalid JSON")
+        except Exception as e:
+            self.send_error_response(500, f"Error: {str(e)}")
+
+    def handle_admin_delete_model(self):
+        """处理删除模型 API"""
+        if self.command != "POST":
+            self.send_error_response(405, "Method Not Allowed")
+            return
+
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length)
+
+        try:
+            data = json.loads(body.decode("utf-8"))
+            model_name = data.get("name")
+
+            if not model_name:
+                self.send_error_response(400, "Missing name field")
+                return
+
+            # 查找并删除模型
+            models = config.get("models", [])
+            for i, model in enumerate(models):
+                if model.get("name") == model_name:
+                    models.pop(i)
+                    # 保存配置
+                    with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                        json.dump(config, f, ensure_ascii=False, indent=2)
+                    # 重新加载配置
+                    load_config()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.end_headers()
+                    self.wfile.write(json.dumps({"success": True}, ensure_ascii=False).encode("utf-8"))
+                    return
+
+            self.send_error_response(404, f"Model '{model_name}' not found")
+        except json.JSONDecodeError:
+            self.send_error_response(400, "Invalid JSON")
+        except Exception as e:
+            self.send_error_response(500, f"Error: {str(e)}")
+
+    def handle_admin_edit_model(self):
+        """处理编辑模型 API"""
+        if self.command != "POST":
+            self.send_error_response(405, "Method Not Allowed")
+            return
+
+        content_length = int(self.headers.get("Content-Length", 0))
+        body = self.rfile.read(content_length)
+
+        try:
+            data = json.loads(body.decode("utf-8"))
+            original_name = data.get("original_name")
+            new_name = data.get("name")
+
+            if not original_name or not new_name:
+                self.send_error_response(400, "Missing original_name or name field")
+                return
+
+            # 查找模型
+            models = config.get("models", [])
+            model_index = -1
+            for i, model in enumerate(models):
+                if model.get("name") == original_name:
+                    model_index = i
+                    break
+
+            if model_index == -1:
+                self.send_error_response(404, f"Model '{original_name}' not found")
+                return
+
+            # 如果名称改变了，检查新名称是否已存在
+            if new_name != original_name:
+                for model in models:
+                    if model.get("name") == new_name:
+                        self.send_error_response(400, f"Model '{new_name}' already exists")
+                        return
+
+            # 更新模型配置
+            models[model_index]["name"] = new_name
+            models[model_index]["url"] = data.get("url", models[model_index].get("url"))
+            models[model_index]["key"] = data.get("key", models[model_index].get("key"))
+            models[model_index]["model"] = data.get("model", models[model_index].get("model"))
+            models[model_index]["score"] = data.get("score", 80)
+            models[model_index]["limit_count"] = data.get("limit_count", 0)
+            models[model_index]["limit_token"] = data.get("limit_token", 0)
+            models[model_index]["switchon"] = data.get("switchon", True)
+
+            # 保存配置
+            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+                json.dump(config, f, ensure_ascii=False, indent=2)
+
+            # 重新加载配置
+            load_config()
+
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            self.wfile.write(json.dumps({"success": True}, ensure_ascii=False).encode("utf-8"))
+        except json.JSONDecodeError:
+            self.send_error_response(400, "Invalid JSON")
+        except Exception as e:
+            self.send_error_response(500, f"Error: {str(e)}")
+
     def generate_admin_html(self):
         """生成管理页面 HTML"""
         return '''<!DOCTYPE html>
@@ -538,6 +743,26 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             font-weight: 600;
             color: #333;
             margin-bottom: 8px;
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        .model-actions {
+            display: inline-flex;
+            align-items: center;
+            gap: 8px;
+            margin-left: 10px;
+        }
+        .model-actions .edit-btn,
+        .model-actions .delete-btn {
+            width: 32px;
+            height: 32px;
+            font-size: 16px;
+            padding: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
         }
         .model-details {
             font-size: 13px;
@@ -603,21 +828,6 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         }
         input:checked + .toggle-slider:before {
             transform: translateX(28px);
-        }
-        .refresh-btn {
-            display: block;
-            margin: 20px auto 0;
-            padding: 12px 30px;
-            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
-            color: white;
-            border: none;
-            border-radius: 8px;
-            font-size: 16px;
-            cursor: pointer;
-            transition: transform 0.2s;
-        }
-        .refresh-btn:hover {
-            transform: scale(1.05);
         }
         .last-update {
             text-align: center;
@@ -688,6 +898,223 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             color: #666;
             margin-top: 4px;
         }
+        .log-section-small {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            padding: 15px 25px;
+            background: #f8f9fa;
+            border-radius: 12px;
+            margin-left: 15px;
+        }
+        .log-label-small {
+            font-size: 14px;
+            font-weight: 600;
+            color: #333;
+            white-space: nowrap;
+        }
+        .add-model-btn {
+            padding: 12px 30px;
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: transform 0.2s;
+            flex: 1;
+            max-width: 200px;
+        }
+        .add-model-btn:hover {
+            transform: scale(1.05);
+        }
+        .refresh-btn {
+            padding: 12px 30px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: transform 0.2s;
+            flex: 1;
+            max-width: 200px;
+        }
+        .refresh-btn:hover {
+            transform: scale(1.05);
+        }
+        .btn-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 15px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+        @media (max-width: 768px) {
+            .log-section-small {
+                margin-left: 0;
+                order: 3;
+            }
+            .btn-container {
+                justify-content: center;
+            }
+        }
+        .delete-btn {
+            width: 40px;
+            height: 40px;
+            background: linear-gradient(135deg, #ff416c 0%, #ff4b2b 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 18px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .delete-btn:hover {
+            transform: scale(1.1);
+            box-shadow: 0 4px 15px rgba(255, 75, 43, 0.4);
+        }
+        .edit-btn {
+            width: 40px;
+            height: 40px;
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 18px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .edit-btn:hover {
+            transform: scale(1.1);
+            box-shadow: 0 4px 15px rgba(79, 172, 254, 0.4);
+        }
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.5);
+            z-index: 1000;
+            justify-content: center;
+            align-items: center;
+        }
+        .modal-overlay.show {
+            display: flex;
+        }
+        .modal {
+            background: white;
+            border-radius: 16px;
+            padding: 30px;
+            width: 90%;
+            max-width: 500px;
+            max-height: 90vh;
+            overflow-y: auto;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+        }
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        .modal-header h2 {
+            font-size: 20px;
+            color: #333;
+            margin: 0;
+        }
+        .modal-close {
+            background: none;
+            border: none;
+            font-size: 24px;
+            cursor: pointer;
+            color: #999;
+            padding: 0;
+            width: 30px;
+            height: 30px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .modal-close:hover {
+            color: #333;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: 600;
+            color: #333;
+            font-size: 14px;
+        }
+        .form-group input,
+        .form-group select {
+            width: 100%;
+            padding: 10px 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            box-sizing: border-box;
+            transition: border-color 0.2s;
+        }
+        .form-group input:focus,
+        .form-group select:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        .form-group .hint {
+            font-size: 12px;
+            color: #666;
+            margin-top: 4px;
+        }
+        .form-row {
+            display: flex;
+            gap: 15px;
+        }
+        .form-row .form-group {
+            flex: 1;
+        }
+        .modal-footer {
+            display: flex;
+            gap: 10px;
+            justify-content: flex-end;
+            margin-top: 20px;
+        }
+        .btn-cancel {
+            padding: 10px 20px;
+            background: #f5f5f5;
+            color: #333;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn-cancel:hover {
+            background: #e0e0e0;
+        }
+        .btn-submit {
+            padding: 10px 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn-submit:hover {
+            opacity: 0.9;
+        }
     </style>
 </head>
 <body>
@@ -704,25 +1131,231 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                     <option value="priority">⭐ 专一模式 - 始终使用 score 权重最高的启用模型，优先保障高质量</option>
                 </select>
             </div>
-            <div class="log-section">
-                <div>
-                    <div class="log-label">📝 交互日志</div>
-                    <div class="log-description">开启后将保存请求和响应记录到 interaction_log.jsonl</div>
-                </div>
-                <label class="toggle-switch">
-                    <input type="checkbox" id="logToggle" onchange="toggleLog(this.checked)">
-                    <span class="toggle-slider"></span>
-                </label>
-            </div>
             <ul class="model-list" id="modelList">
                 <li style="text-align: center; padding: 40px; color: #999;">加载中...</li>
             </ul>
-            <button class="refresh-btn" onclick="loadModels()">🔄 刷新数据</button>
+            <div class="btn-container">
+                <button class="add-model-btn" onclick="showAddModal()">➕ 添加新模型</button>
+                <button class="refresh-btn" onclick="loadModels()">🔄 刷新数据</button>
+                <div class="log-section-small">
+                    <span class="log-label-small">📝 记录日志(interaction_log.jsonl)</span>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="logToggle" onchange="toggleLog(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
             <p class="last-update" id="lastUpdate"></p>
         </div>
     </div>
 
+    <!-- 添加模型弹窗 -->
+    <div class="modal-overlay" id="addModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>➕ 添加新模型</h2>
+                <button class="modal-close" onclick="closeAddModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <form id="addModelForm" onsubmit="addModel(event)">
+                    <div class="form-group">
+                        <label for="modelName">模型名称 *</label>
+                        <input type="text" id="modelName" name="name" required placeholder="例如：Qwen3.5-27B">
+                        <div class="hint">用于标识模型的名称</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelUrl">API 地址 *</label>
+                        <input type="url" id="modelUrl" name="url" required placeholder="https://api.example.com/v1">
+                        <div class="hint">模型 API 的基础 URL</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelKey">API Key *</label>
+                        <input type="text" id="modelKey" name="key" required placeholder="sk-xxx">
+                        <div class="hint">访问 API 所需的密钥</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelModel">模型标识 *</label>
+                        <input type="text" id="modelModel" name="model" required placeholder="qwen-3.5-27b">
+                        <div class="hint">发送给 API 的 model 参数值</div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="modelScore">权重</label>
+                            <input type="number" id="modelScore" name="score" value="80" min="0" max="100">
+                            <div class="hint">专一模式下的优先级</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="modelLimitCount">次数上限</label>
+                            <input type="number" id="modelLimitCount" name="limit_count" value="0" min="0">
+                            <div class="hint">0 表示不限制</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelLimitToken">Token 上限</label>
+                        <input type="number" id="modelLimitToken" name="limit_token" value="0" min="0">
+                        <div class="hint">0 表示不限制</div>
+                    </div>
+                    <div class="form-group" style="display: flex; align-items: center; justify-content: space-between;">
+                        <div>
+                            <label for="modelSwitchon" style="font-weight: 600; color: #333;">启用模型</label>
+                            <div class="hint" style="margin-top: 4px;">启用后可参与请求轮询</div>
+                        </div>
+                        <label class="toggle-switch" style="margin: 0;">
+                            <input type="checkbox" id="modelSwitchon" name="switchon" checked>
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn-cancel" onclick="closeAddModal()">取消</button>
+                        <button type="submit" class="btn-submit">添加</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- 编辑模型弹窗 -->
+    <div class="modal-overlay" id="editModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>✏️ 编辑模型</h2>
+                <button class="modal-close" onclick="closeEditModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <form id="editModelForm" onsubmit="editModel(event)">
+                    <input type="hidden" id="editOriginalName">
+                    <div class="form-group">
+                        <label for="editModelName">模型名称 *</label>
+                        <input type="text" id="editModelName" name="name" required placeholder="例如：Qwen3.5-27B">
+                        <div class="hint">用于标识模型的名称</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelUrl">API 地址 *</label>
+                        <input type="url" id="editModelUrl" name="url" required placeholder="https://api.example.com/v1">
+                        <div class="hint">模型 API 的基础 URL</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelKey">API Key *</label>
+                        <input type="text" id="editModelKey" name="key" required placeholder="sk-xxx">
+                        <div class="hint">访问 API 所需的密钥</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelModel">模型标识 *</label>
+                        <input type="text" id="editModelModel" name="model" required placeholder="qwen-3.5-27b">
+                        <div class="hint">发送给 API 的 model 参数值</div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="editModelScore">权重</label>
+                            <input type="number" id="editModelScore" name="score" min="0" max="100">
+                            <div class="hint">专一模式下的优先级</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="editModelLimitCount">次数上限</label>
+                            <input type="number" id="editModelLimitCount" name="limit_count" min="0">
+                            <div class="hint">0 表示不限制</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelLimitToken">Token 上限</label>
+                        <input type="number" id="editModelLimitToken" name="limit_token" min="0">
+                        <div class="hint">0 表示不限制</div>
+                    </div>
+                    <div class="form-group" style="display: flex; align-items: center; justify-content: space-between;">
+                        <div>
+                            <label for="editModelSwitchon" style="font-weight: 600; color: #333;">启用模型</label>
+                            <div class="hint" style="margin-top: 4px;">启用后可参与请求轮询</div>
+                        </div>
+                        <label class="toggle-switch" style="margin: 0;">
+                            <input type="checkbox" id="editModelSwitchon" name="switchon">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn-cancel" onclick="closeEditModal()">取消</button>
+                        <button type="submit" class="btn-submit">保存</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
     <script>
+        function showAddModal() {
+            document.getElementById("addModal").classList.add("show");
+        }
+
+        function closeAddModal() {
+            document.getElementById("addModal").classList.remove("show");
+            document.getElementById("addModelForm").reset();
+        }
+
+        function showEditModal(modelName) {
+            // 获取完整模型配置（包含 API Key）
+            const encodedName = encodeURIComponent(modelName);
+            fetch("/admin/model_config/" + encodedName)
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success && data.model) {
+                        const model = data.model;
+                        document.getElementById("editOriginalName").value = model.name;
+                        document.getElementById("editModelName").value = model.name;
+                        document.getElementById("editModelUrl").value = model.url;
+                        document.getElementById("editModelKey").value = model.key;
+                        document.getElementById("editModelModel").value = model.model;
+                        document.getElementById("editModelScore").value = model.score || 80;
+                        document.getElementById("editModelLimitCount").value = model.limit_count || 0;
+                        document.getElementById("editModelLimitToken").value = model.limit_token || 0;
+                        document.getElementById("editModelSwitchon").checked = model.switchon;
+                        document.getElementById("editModal").classList.add("show");
+                    } else {
+                        alert("获取模型信息失败：" + (data.error || "未知错误"));
+                    }
+                })
+                .catch(err => {
+                    alert("获取模型信息失败：" + err);
+                });
+        }
+
+        function closeEditModal() {
+            document.getElementById("editModal").classList.remove("show");
+            document.getElementById("editModelForm").reset();
+        }
+
+        function addModel(event) {
+            event.preventDefault();
+
+            const formData = {
+                name: document.getElementById("modelName").value,
+                url: document.getElementById("modelUrl").value,
+                key: document.getElementById("modelKey").value,
+                model: document.getElementById("modelModel").value,
+                score: parseInt(document.getElementById("modelScore").value) || 80,
+                limit_count: parseInt(document.getElementById("modelLimitCount").value) || 0,
+                limit_token: parseInt(document.getElementById("modelLimitToken").value) || 0,
+                switchon: document.getElementById("modelSwitchon").checked
+            };
+
+            fetch("/admin/add_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(formData)
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    alert("模型添加成功！");
+                    closeAddModal();
+                    loadModels();
+                } else {
+                    alert("添加失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("添加失败：" + err);
+            });
+        }
+
         function loadModels() {
             fetch("/admin/status")
                 .then(res => res.json())
@@ -833,6 +1466,14 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         <div class="model-name">
                             <span class="status-indicator ${model.enabled ? "status-enabled" : "status-disabled"}"></span>
                             ${escapeHtml(model.name)}
+                            <div class="model-actions">
+                                <button class="edit-btn" onclick="showEditModal(\'${escapeHtml(model.name)}\')" title="编辑模型">
+                                    ✏️
+                                </button>
+                                <button class="delete-btn" onclick="deleteModel(\'${escapeHtml(model.name)}\')" title="删除模型">
+                                    🗑️
+                                </button>
+                            </div>
                         </div>
                         <div class="model-details">
                             <span>📦 ${escapeHtml(model.model)}</span>
@@ -874,7 +1515,66 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 loadModels();
             });
         }
-        
+
+        function deleteModel(name) {
+            if (!confirm(`确定要删除模型 "${name}" 吗？\\n\\n此操作不可恢复！`)) {
+                return;
+            }
+
+            fetch("/admin/delete_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: name })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    loadModels();
+                } else {
+                    alert("删除失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("删除失败：" + err);
+            });
+        }
+
+        function editModel(event) {
+            event.preventDefault();
+
+            const originalName = document.getElementById("editOriginalName").value;
+            const formData = {
+                original_name: originalName,
+                name: document.getElementById("editModelName").value,
+                url: document.getElementById("editModelUrl").value,
+                key: document.getElementById("editModelKey").value,
+                model: document.getElementById("editModelModel").value,
+                score: parseInt(document.getElementById("editModelScore").value) || 80,
+                limit_count: parseInt(document.getElementById("editModelLimitCount").value) || 0,
+                limit_token: parseInt(document.getElementById("editModelLimitToken").value) || 0,
+                switchon: document.getElementById("editModelSwitchon").checked
+            };
+
+            fetch("/admin/edit_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(formData)
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    alert("模型信息已更新！");
+                    closeEditModal();
+                    loadModels();
+                } else {
+                    alert("更新失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("更新失败：" + err);
+            });
+        }
+
         function updateLastRefresh() {
             const now = new Date();
             document.getElementById("lastUpdate").textContent = 
@@ -1035,11 +1735,16 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         except Exception as stream_err:
                             print(f"流式传输中断：{stream_err}")
 
-                        # 解析流式响应，提取 usage 信息
+                        # 解析流式响应，提取 usage 信息并合并成完整 JSON
                         full_response = b"".join(chunks).decode("utf-8", errors="ignore")
                         prompt_tokens = 0
                         completion_tokens = 0
                         total_tokens = 0
+                        merged_content = ""
+                        merged_reasoning_content = ""
+                        merged_tool_calls = {}  # 按 index 存储工具调用
+                        last_chunk_data = None
+                        finish_reason = "stop"
 
                         # 解析 SSE 格式的数据行
                         try:
@@ -1051,16 +1756,94 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                                         continue
                                     try:
                                         data = json.loads(data_str)
+                                        last_chunk_data = data
                                         # 累加 usage 信息（通常在最后一个 chunk 中）
                                         if "usage" in data and data["usage"]:
                                             usage = data["usage"]
                                             prompt_tokens = usage.get("prompt_tokens", 0)
                                             completion_tokens = usage.get("completion_tokens", 0)
                                             total_tokens = usage.get("total_tokens", 0)
+                                        # 合并内容
+                                        if "choices" in data and len(data["choices"]) > 0:
+                                            choice = data["choices"][0]
+                                            delta = choice.get("delta", {})
+                                            
+                                            # 合并 content
+                                            if delta.get("content"):
+                                                merged_content += delta["content"]
+                                            
+                                            # 合并 reasoning_content
+                                            if delta.get("reasoning_content"):
+                                                merged_reasoning_content += delta["reasoning_content"]
+                                            
+                                            # 合并 tool_calls
+                                            if delta.get("tool_calls"):
+                                                for tc in delta["tool_calls"]:
+                                                    idx = tc.get("index", 0)
+                                                    if idx not in merged_tool_calls:
+                                                        merged_tool_calls[idx] = {
+                                                            "id": tc.get("id", ""),
+                                                            "type": tc.get("type", "function"),
+                                                            "function": {"name": "", "arguments": ""}
+                                                        }
+                                                    if tc.get("id"):
+                                                        merged_tool_calls[idx]["id"] = tc["id"]
+                                                    if tc.get("type"):
+                                                        merged_tool_calls[idx]["type"] = tc["type"]
+                                                    if tc.get("function"):
+                                                        if tc["function"].get("name"):
+                                                            merged_tool_calls[idx]["function"]["name"] = tc["function"]["name"]
+                                                        if tc["function"].get("arguments"):
+                                                            merged_tool_calls[idx]["function"]["arguments"] += tc["function"]["arguments"]
+                                            
+                                            # 获取 finish_reason
+                                            if choice.get("finish_reason"):
+                                                finish_reason = choice["finish_reason"]
                                     except json.JSONDecodeError:
                                         continue
                         except Exception as e:
                             print(f"解析流式响应失败：{e}")
+
+                        # 构建合并后的完整响应对象
+                        merged_response = {"streamed": True}
+                        if last_chunk_data:
+                            merged_response["id"] = last_chunk_data.get("id", "")
+                            merged_response["object"] = "chat.completion"
+                            merged_response["created"] = last_chunk_data.get("created", 0)
+                            merged_response["model"] = last_chunk_data.get("model", "")
+                            
+                            # 构建 message
+                            message = {
+                                "role": "assistant",
+                                "content": merged_content
+                            }
+                            if merged_reasoning_content:
+                                message["reasoning_content"] = merged_reasoning_content
+                            
+                            # 添加工具调用
+                            if merged_tool_calls:
+                                message["tool_calls"] = [
+                                    {
+                                        "id": tc["id"],
+                                        "type": tc["type"],
+                                        "function": {
+                                            "name": tc["function"]["name"],
+                                            "arguments": tc["function"]["arguments"]
+                                        }
+                                    }
+                                    for tc in merged_tool_calls.values()
+                                ]
+                            
+                            merged_response["choices"] = [{
+                                "index": 0,
+                                "message": message,
+                                "finish_reason": finish_reason
+                            }]
+                            merged_response["usage"] = {
+                                "prompt_tokens": prompt_tokens,
+                                "completion_tokens": completion_tokens,
+                                "total_tokens": total_tokens
+                            }
 
                         # 保存 token 统计
                         save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
@@ -1068,7 +1851,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                         # 记录日志
                         log_interaction(
                             forward_request if client_request else {"method": method},
-                            {"streamed": True, "chunks": full_response},
+                            merged_response,
                             model_config,
                             response.status,
                             prompt_tokens,
