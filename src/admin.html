@@ -1,0 +1,1356 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Token Meter 管理后台</title>
+    <style>
+        * { margin: 0; padding: 0; box-sizing: border-box; }
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            padding: 20px;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            border-radius: 16px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            overflow: hidden;
+        }
+        .header {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 30px;
+            text-align: center;
+        }
+        .header h1 { font-size: 28px; margin-bottom: 8px; }
+        .header p { opacity: 0.9; font-size: 14px; }
+        .content { padding: 30px; }
+        .model-table-container {
+            overflow-x: auto;
+            border-radius: 12px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .model-table {
+            width: 100%;
+            border-collapse: collapse;
+            background: white;
+        }
+        .model-table th {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            padding: 14px 12px;
+            text-align: left;
+            font-weight: 600;
+            font-size: 14px;
+            cursor: pointer;
+            user-select: none;
+            white-space: nowrap;
+            position: relative;
+        }
+        .model-table th:hover {
+            background: linear-gradient(135deg, #764ba2 0%, #667eea 100%);
+        }
+        .model-table th .sort-icon {
+            margin-left: 6px;
+            opacity: 0.7;
+        }
+        .model-table th.sorted .sort-icon {
+            opacity: 1;
+        }
+        .model-table td {
+            padding: 14px 12px;
+            border-bottom: 1px solid #e8ecef;
+            font-size: 13px;
+            color: #333;
+        }
+        .model-table tr:hover {
+            background: #f8f9fa;
+        }
+        .model-table tr:last-child td {
+            border-bottom: none;
+        }
+        .model-name-cell {
+            display: flex;
+            align-items: center;
+            gap: 8px;
+            font-weight: 600;
+        }
+        .model-actions-cell {
+            display: flex;
+            gap: 6px;
+        }
+        .model-actions-cell .edit-btn,
+        .model-actions-cell .delete-btn,
+        .model-actions-cell .duplicate-btn,
+        .model-actions-cell .test-btn {
+            width: 28px;
+            height: 28px;
+            font-size: 14px;
+            padding: 0;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .model-details {
+            font-size: 13px;
+            color: #666;
+        }
+        .model-details span {
+            margin-right: 15px;
+        }
+        .usage-badge {
+            display: inline-block;
+            padding: 4px 12px;
+            border-radius: 20px;
+            font-size: 12px;
+            font-weight: 500;
+        }
+        .usage-normal {
+            background: #e8f5e9;
+            color: #2e7d32;
+        }
+        .usage-warning {
+            background: #fff3e0;
+            color: #ef6c00;
+        }
+        .usage-danger {
+            background: #ffebee;
+            color: #c62828;
+        }
+        .toggle-switch {
+            position: relative;
+            width: 60px;
+            height: 32px;
+            margin-left: 20px;
+        }
+        .toggle-switch input {
+            opacity: 0;
+            width: 0;
+            height: 0;
+        }
+        .toggle-slider {
+            position: absolute;
+            cursor: pointer;
+            top: 0;
+            left: 0;
+            right: 0;
+            bottom: 0;
+            background-color: #ccc;
+            transition: 0.4s;
+            border-radius: 34px;
+            z-index: 1;
+        }
+        .toggle-slider:before {
+            position: absolute;
+            content: "";
+            height: 26px;
+            width: 26px;
+            left: 3px;
+            bottom: 3px;
+            background-color: white;
+            transition: 0.4s;
+            border-radius: 50%;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+            z-index: 2;
+        }
+        input:checked + .toggle-slider {
+            background-color: #4CAF50;
+        }
+        input:checked + .toggle-slider:before {
+            transform: translateX(28px);
+        }
+        .toggle-switch.small {
+            display: inline-block;
+            width: 50px;
+            height: 28px;
+            margin: 0;
+            vertical-align: middle;
+        }
+        .toggle-switch.small .toggle-slider {
+            background-color: #e0e0e0 !important;
+            border-radius: 28px;
+        }
+        .toggle-switch.small .toggle-slider:before {
+            height: 22px;
+            width: 22px;
+            left: 3px;
+            bottom: 3px;
+            background-color: #fff;
+            box-shadow: 0 2px 4px rgba(0,0,0,0.3);
+        }
+        .toggle-switch.small input:checked + .toggle-slider {
+            background-color: #4CAF50 !important;
+        }
+        .toggle-switch.small input:checked + .toggle-slider:before {
+            transform: translateX(19px);
+        }
+        .last-update {
+            text-align: center;
+            margin-top: 15px;
+            font-size: 13px;
+            color: #999;
+        }
+        .status-indicator {
+            display: inline-block;
+            width: 10px;
+            height: 10px;
+            border-radius: 50%;
+            margin-right: 8px;
+        }
+        .status-enabled { background: #4caf50; }
+        .status-disabled { background: #9e9e9e; }
+        .mode-section {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 15px;
+            margin-bottom: 25px;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 12px;
+        }
+        .mode-label {
+            font-size: 16px;
+            font-weight: 600;
+            color: #333;
+        }
+        .mode-select {
+            padding: 12px 20px;
+            font-size: 14px;
+            border: 2px solid #667eea;
+            border-radius: 8px;
+            background: white;
+            color: #333;
+            cursor: pointer;
+            outline: none;
+            min-width: 280px;
+            font-family: inherit;
+            line-height: 1.5;
+        }
+        .mode-select option {
+            padding: 10px;
+            line-height: 1.6;
+        }
+        .mode-select:hover {
+            border-color: #764ba2;
+        }
+        .log-section {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 20px;
+            background: #f8f9fa;
+            border-radius: 12px;
+            margin-bottom: 25px;
+        }
+        .log-label {
+            font-size: 16px;
+            font-weight: 600;
+            color: #333;
+        }
+        .log-description {
+            font-size: 13px;
+            color: #666;
+            margin-top: 4px;
+        }
+        .log-section-small {
+            display: flex;
+            align-items: center;
+            gap: 15px;
+            padding: 15px 25px;
+            background: #f8f9fa;
+            border-radius: 12px;
+            margin-left: 15px;
+        }
+        .log-label-small {
+            font-size: 14px;
+            font-weight: 600;
+            color: #333;
+            white-space: nowrap;
+        }
+        .add-model-btn {
+            padding: 12px 30px;
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: transform 0.2s;
+            flex: 1;
+            max-width: 200px;
+        }
+        .add-model-btn:hover {
+            transform: scale(1.05);
+        }
+        .refresh-btn {
+            padding: 12px 30px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: transform 0.2s;
+            flex: 1;
+            max-width: 200px;
+        }
+        .refresh-btn:hover {
+            transform: scale(1.05);
+        }
+        .btn-container {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 15px;
+            margin-top: 20px;
+            flex-wrap: wrap;
+        }
+        @media (max-width: 768px) {
+            .log-section-small {
+                margin-left: 0;
+                order: 3;
+            }
+            .btn-container {
+                justify-content: center;
+            }
+        }
+        .delete-btn {
+            width: 40px;
+            height: 40px;
+            background: linear-gradient(135deg, #ff416c 0%, #ff4b2b 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 18px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .delete-btn:hover {
+            transform: scale(1.1);
+            box-shadow: 0 4px 15px rgba(255, 75, 43, 0.4);
+        }
+        .edit-btn {
+            width: 40px;
+            height: 40px;
+            background: linear-gradient(135deg, #4facfe 0%, #00f2fe 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 18px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .edit-btn:hover {
+            transform: scale(1.1);
+            box-shadow: 0 4px 15px rgba(79, 172, 254, 0.4);
+        }
+        .duplicate-btn {
+            width: 40px;
+            height: 40px;
+            background: linear-gradient(135deg, #11998e 0%, #38ef7d 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 18px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .duplicate-btn:hover {
+            transform: scale(1.1);
+            box-shadow: 0 4px 15px rgba(56, 239, 125, 0.4);
+        }
+        .test-btn {
+            width: 40px;
+            height: 40px;
+            background: linear-gradient(135deg, #f093fb 0%, #f5576c 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 18px;
+            cursor: pointer;
+            transition: all 0.2s;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .test-btn:hover {
+            transform: scale(1.1);
+            box-shadow: 0 4px 15px rgba(245, 87, 108, 0.4);
+        }
+        .modal-overlay {
+            display: none;
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0, 0, 0, 0.5);
+            z-index: 1000;
+            justify-content: center;
+            align-items: center;
+        }
+        .modal-overlay.show {
+            display: flex;
+        }
+        .modal {
+            background: white;
+            border-radius: 16px;
+            padding: 30px;
+            width: 90%;
+            max-width: 500px;
+            max-height: 90vh;
+            overflow-y: auto;
+            box-shadow: 0 20px 60px rgba(0, 0, 0, 0.3);
+        }
+        .modal-header {
+            display: flex;
+            justify-content: space-between;
+            align-items: center;
+            margin-bottom: 20px;
+        }
+        .modal-header h2 {
+            font-size: 20px;
+            color: #333;
+            margin: 0;
+        }
+        .modal-close {
+            background: none;
+            border: none;
+            font-size: 24px;
+            cursor: pointer;
+            color: #999;
+            padding: 0;
+            width: 30px;
+            height: 30px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .modal-close:hover {
+            color: #333;
+        }
+        .form-group {
+            margin-bottom: 15px;
+        }
+        .form-group label {
+            display: block;
+            margin-bottom: 5px;
+            font-weight: 600;
+            color: #333;
+            font-size: 14px;
+        }
+        .form-group input,
+        .form-group select {
+            width: 100%;
+            padding: 10px 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            box-sizing: border-box;
+            transition: border-color 0.2s;
+        }
+        .form-group input:focus,
+        .form-group select:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        .form-group .hint {
+            font-size: 12px;
+            color: #666;
+            margin-top: 4px;
+        }
+        .form-row {
+            display: flex;
+            gap: 15px;
+        }
+        .form-row .form-group {
+            flex: 1;
+        }
+        .modal-footer {
+            display: flex;
+            gap: 10px;
+            justify-content: space-between;
+            margin-top: 20px;
+        }
+        .modal-footer-left {
+            display: flex;
+            gap: 10px;
+        }
+        .modal-footer-right {
+            display: flex;
+            gap: 10px;
+        }
+        .btn-cancel {
+            padding: 10px 20px;
+            background: #f5f5f5;
+            color: #333;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn-cancel:hover {
+            background: #e0e0e0;
+        }
+        .btn-submit {
+            padding: 10px 20px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        .btn-submit:hover {
+            opacity: 0.9;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>🚀 Token Meter 管理后台</h1>
+            <p>实时管理模型启用状态和调用统计</p>
+        </div>
+        <div class="content">
+            <div class="mode-section">
+                <span class="mode-label">📌 模式：</span>
+                <select class="mode-select" id="modeSelect" onchange="changeMode()">
+                    <option value="round">🔄 轮流模式 - 所有启用的模型按顺序轮流使用，均匀分配请求</option>
+                    <option value="priority">⭐ 专一模式 - 始终使用权重最高的启用模型，优先保障高质量</option>
+                </select>
+            </div>
+            <div class="model-table-container">
+                <table class="model-table">
+                    <thead>
+                        <tr>
+                            <th onclick="sortTable('status')">状态 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('name')">名称 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('platform')">平台 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('model')">模型 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('score')">权重 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('count')">调用次数 <span class="sort-icon">🔽</span></th>
+                            <th onclick="sortTable('tokens')">Token 消耗 <span class="sort-icon">🔽</span></th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody id="modelList">
+                        <tr><td colspan="8" style="text-align: center; padding: 40px; color: #999;">加载中...</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            <div class="btn-container">
+                <button class="add-model-btn" onclick="showAddModal()">➕ 添加新模型</button>
+                <button class="refresh-btn" onclick="loadModels()">🔄 刷新数据</button>
+                <div class="log-section-small">
+                    <span class="log-label-small">📝 记录日志 (interaction_log.jsonl)</span>
+                    <label class="toggle-switch">
+                        <input type="checkbox" id="logToggle" onchange="toggleLog(this.checked)">
+                        <span class="toggle-slider"></span>
+                    </label>
+                </div>
+            </div>
+            <p class="last-update" id="lastUpdate"></p>
+        </div>
+    </div>
+
+    <!-- 添加模型弹窗 -->
+    <div class="modal-overlay" id="addModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>➕ 添加新模型</h2>
+                <button class="modal-close" onclick="closeAddModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <form id="addModelForm" onsubmit="addModel(event)">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="modelName">名称 *</label>
+                            <input type="text" id="modelName" name="name" required placeholder="例如：Qwen3.5-27B">
+                            <div class="hint">用于标识模型的名称</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="modelPlatform">平台</label>
+                            <input type="text" id="modelPlatform" name="platform" placeholder="例如：OpenRouter">
+                            <div class="hint">可选，模型所属平台</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelUrl">API 地址 *</label>
+                        <input type="url" id="modelUrl" name="url" required placeholder="https://api.example.com/v1">
+                        <div class="hint">模型 API 的基础 URL</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelKey">API Key *</label>
+                        <input type="text" id="modelKey" name="key" required placeholder="sk-xxx">
+                        <div class="hint">访问 API 所需的密钥</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelModel">模型 *</label>
+                        <input type="text" id="modelModel" name="model" required placeholder="qwen-3.5-27b">
+                        <div class="hint">发送给 API 的 model 参数值</div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="modelScore">权重</label>
+                            <input type="number" id="modelScore" name="score" value="80" min="0" max="100">
+                            <div class="hint">专一模式下的优先级</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="modelLimitCount">次数上限</label>
+                            <input type="number" id="modelLimitCount" name="limit_count" value="0" min="0">
+                            <div class="hint">0 表示不限制</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="modelLimitToken">Token 上限</label>
+                        <input type="number" id="modelLimitToken" name="limit_token" value="0" min="0">
+                        <div class="hint">0 表示不限制</div>
+                    </div>
+                    <div class="modal-footer">
+                        <button type="button" class="btn-cancel" onclick="closeAddModal()">取消</button>
+                        <button type="submit" class="btn-submit">添加</button>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- 编辑模型弹窗 -->
+    <div class="modal-overlay" id="editModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>✏️ 编辑模型</h2>
+                <button class="modal-close" onclick="closeEditModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <form id="editModelForm" onsubmit="editModel(event)">
+                    <input type="hidden" id="editOriginalName">
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="editModelName">名称 *</label>
+                            <input type="text" id="editModelName" name="name" required placeholder="例如：Qwen3.5-27B">
+                            <div class="hint">用于标识模型的名称</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="editModelPlatform">平台</label>
+                            <input type="text" id="editModelPlatform" name="platform" placeholder="例如：OpenRouter">
+                            <div class="hint">可选，模型所属平台</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelUrl">API 地址 *</label>
+                        <input type="url" id="editModelUrl" name="url" required placeholder="https://api.example.com/v1">
+                        <div class="hint">模型 API 的基础 URL</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelKey">API Key *</label>
+                        <input type="text" id="editModelKey" name="key" required placeholder="sk-xxx">
+                        <div class="hint">访问 API 所需的密钥</div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelModel">模型 *</label>
+                        <input type="text" id="editModelModel" name="model" required placeholder="qwen-3.5-27b">
+                        <div class="hint">发送给 API 的 model 参数值</div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
+                            <label for="editModelScore">权重</label>
+                            <input type="number" id="editModelScore" name="score" min="0" max="100">
+                            <div class="hint">专一模式下的优先级</div>
+                        </div>
+                        <div class="form-group">
+                            <label for="editModelLimitCount">次数上限</label>
+                            <input type="number" id="editModelLimitCount" name="limit_count" min="0">
+                            <div class="hint">0 表示不限制</div>
+                        </div>
+                    </div>
+                    <div class="form-group">
+                        <label for="editModelLimitToken">Token 上限</label>
+                        <input type="number" id="editModelLimitToken" name="limit_token" min="0">
+                        <div class="hint">0 表示不限制</div>
+                    </div>
+                    <div class="modal-footer">
+                        <div class="modal-footer-right">
+                            <button type="button" class="btn-cancel" onclick="closeEditModal()">取消</button>
+                            <button type="submit" class="btn-submit">保存</button>
+                        </div>
+                    </div>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- 测试模型弹窗 -->
+    <div class="modal-overlay" id="testModal">
+        <div class="modal">
+            <div class="modal-header">
+                <h2>🧪 测试模型</h2>
+                <button class="modal-close" onclick="closeTestModal()">×</button>
+            </div>
+            <div class="modal-body">
+                <div class="form-row">
+                    <div class="form-group">
+                        <label for="testModelName">名称</label>
+                        <input type="text" id="testModelName" readonly style="background: #f5f5f5;">
+                    </div>
+                    <div class="form-group">
+                        <label for="testModelPlatform">平台</label>
+                        <input type="text" id="testModelPlatform" readonly style="background: #f5f5f5;">
+                    </div>
+                </div>
+                <div class="form-group">
+                    <label for="testModelModel">模型</label>
+                    <input type="text" id="testModelModel" readonly style="background: #f5f5f5;">
+                </div>
+                <div class="form-group">
+                    <label for="testPrompt">测试提示词</label>
+                    <textarea id="testPrompt" rows="4" placeholder="输入测试提示词..." style="width: 100%; padding: 10px 12px; border: 2px solid #e0e0e0; border-radius: 8px; font-size: 14px; font-family: inherit; resize: vertical;">你好，请介绍一下你自己。</textarea>
+                    <div class="hint">发送给模型的测试消息</div>
+                </div>
+                <div class="form-group">
+                    <label>响应内容</label>
+                    <div id="testResponse" style="background: #f8f9fa; border-radius: 8px; padding: 12px; min-height: 150px; max-height: 300px; overflow-y: auto; font-family: monospace; font-size: 13px; white-space: pre-wrap; word-break: break-word; border: 1px solid #e0e0e0;"></div>
+                </div>
+                <div style="background: #fff3cd; border: 1px solid #ffc107; border-radius: 8px; padding: 12px; margin-bottom: 15px; font-size: 13px; color: #856404;">
+                    ⚠️ 注意：测试会消耗 1 次调用和相应 token，计入模型使用统计。
+                </div>
+                <div class="modal-footer">
+                    <button type="button" class="btn-cancel" onclick="closeTestModal()">关闭</button>
+                    <div class="modal-footer-right">
+                        <button type="button" class="btn-cancel" id="testStopBtn" onclick="stopTestRequest()" style="display: none; background: #ff416c; color: white;">⏹️ 停止</button>
+                        <button type="button" class="btn-submit" id="testSendBtn" onclick="sendTestRequest()">🚀 发送测试</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <style>
+        #testPrompt {
+            box-sizing: border-box;
+        }
+        #testResponse:empty::before {
+            content: "等待发送请求...";
+            color: #999;
+        }
+    </style>
+
+    <script>
+        function showAddModal() {
+            document.getElementById("addModal").classList.add("show");
+        }
+
+        function closeAddModal() {
+            document.getElementById("addModal").classList.remove("show");
+            document.getElementById("addModelForm").reset();
+        }
+
+        function showEditModal(modelName) {
+            const encodedName = encodeURIComponent(modelName);
+            fetch("/admin/model_config/" + encodedName)
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success && data.model) {
+                        const model = data.model;
+                        document.getElementById("editOriginalName").value = model.name;
+                        document.getElementById("editModelName").value = model.name;
+                        document.getElementById("editModelPlatform").value = model.platform || "";
+                        document.getElementById("editModelUrl").value = model.url;
+                        document.getElementById("editModelKey").value = model.key;
+                        document.getElementById("editModelModel").value = model.model;
+                        document.getElementById("editModelScore").value = model.score || 80;
+                        document.getElementById("editModelLimitCount").value = model.limit_count || 0;
+                        document.getElementById("editModelLimitToken").value = model.limit_token || 0;
+                        window.editModelSwitchon = model.switchon;
+                        document.getElementById("editModal").classList.add("show");
+                    } else {
+                        alert("获取模型信息失败：" + (data.error || "未知错误"));
+                    }
+                })
+                .catch(err => {
+                    alert("获取模型信息失败：" + err);
+                });
+        }
+
+        function closeEditModal() {
+            document.getElementById("editModal").classList.remove("show");
+            document.getElementById("editModelForm").reset();
+            window.editModelSwitchon = undefined;
+        }
+
+        function duplicateModel(modelName) {
+            const encodedName = encodeURIComponent(modelName);
+            fetch("/admin/model_config/" + encodedName)
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success && data.model) {
+                        const model = data.model;
+                        let newName = generateDuplicateName(model.name);
+
+                        const formData = {
+                            name: newName,
+                            platform: model.platform || "",
+                            url: model.url,
+                            key: model.key,
+                            model: model.model,
+                            score: model.score || 80,
+                            limit_count: model.limit_count || 0,
+                            limit_token: model.limit_token || 0,
+                            switchon: model.switchon !== undefined ? model.switchon : true
+                        };
+
+                        tryDuplicate(formData, model.name);
+                    } else {
+                        alert("获取模型信息失败：" + (data.error || "未知错误"));
+                    }
+                })
+                .catch(err => {
+                    alert("获取模型信息失败：" + err);
+                });
+        }
+
+        function tryDuplicate(formData, originalName) {
+            fetch("/admin/add_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(formData)
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    loadModels();
+                } else if (data.error && data.error.includes("already exists")) {
+                    let counter = parseInt(formData.name.replace(originalName + "_copy", "")) || 1;
+                    counter++;
+                    formData.name = originalName + "_copy" + counter;
+                    tryDuplicate(formData, originalName);
+                } else {
+                    alert("复制失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("复制失败：" + err);
+            });
+        }
+
+        function generateDuplicateName(originalName) {
+            let counter = 1;
+            let newName = originalName + "_copy" + counter;
+            while (currentModels.some(m => m.name === newName)) {
+                counter++;
+                newName = originalName + "_copy" + counter;
+            }
+            return newName;
+        }
+
+        function addModel(event) {
+            event.preventDefault();
+
+            const formData = {
+                name: document.getElementById("modelName").value,
+                platform: document.getElementById("modelPlatform").value,
+                url: document.getElementById("modelUrl").value,
+                key: document.getElementById("modelKey").value,
+                model: document.getElementById("modelModel").value,
+                score: parseInt(document.getElementById("modelScore").value) || 80,
+                limit_count: parseInt(document.getElementById("modelLimitCount").value) || 0,
+                limit_token: parseInt(document.getElementById("modelLimitToken").value) || 0,
+                switchon: true
+            };
+
+            fetch("/admin/add_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(formData)
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    alert("模型添加成功！");
+                    closeAddModal();
+                    loadModels();
+                } else {
+                    alert("添加失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("添加失败：" + err);
+            });
+        }
+
+        function loadModels() {
+            fetch("/admin/status")
+                .then(res => res.json())
+                .then(data => {
+                    renderModels(data.models);
+                    if (sortColumn) {
+                        sortTable(sortColumn, true);
+                    }
+                    updateModeSelect(data.mode);
+                    updateLogToggle(data.log_enabled);
+                    updateLastRefresh();
+                })
+                .catch(err => {
+                    document.getElementById("modelList").innerHTML =
+                        '<li style="text-align: center; padding: 40px; color: #c62828;">加载失败：' + err + '</li>';
+                });
+        }
+
+        function updateModeSelect(mode) {
+            const select = document.getElementById("modeSelect");
+            select.value = mode;
+        }
+
+        function updateLogToggle(logEnabled) {
+            const toggle = document.getElementById("logToggle");
+            toggle.checked = logEnabled;
+        }
+
+        function toggleLog(enabled) {
+            fetch("/admin/log", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ log_enabled: enabled })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (!data.success) {
+                    alert("更新失败");
+                    loadModels();
+                }
+            })
+            .catch(err => {
+                alert("更新失败：" + err);
+                loadModels();
+            });
+        }
+
+        function changeMode() {
+            const select = document.getElementById("modeSelect");
+            const mode = select.value;
+
+            fetch("/admin/mode", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ mode: mode })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (!data.success) {
+                    alert("更新失败");
+                    loadModels();
+                }
+            })
+            .catch(err => {
+                alert("更新失败：" + err);
+                loadModels();
+            });
+        }
+
+        let currentModels = [];
+        let sortColumn = null;
+        let sortAscending = false;
+        let originalModels = [];
+
+        function sortTable(column, keepDirection = false) {
+            if (!keepDirection) {
+                if (sortColumn === column) {
+                    sortAscending = !sortAscending;
+                } else {
+                    sortColumn = column;
+                    sortAscending = true;
+                }
+            }
+
+            const getValue = (model) => {
+                switch (column) {
+                    case 'status': return model.enabled ? 1 : 0;
+                    case 'name': return model.name.toLowerCase();
+                    case 'platform': return (model.platform || "").toLowerCase();
+                    case 'model': return model.model.toLowerCase();
+                    case 'score': return model.score || 0;
+                    case 'count': return model.count || 0;
+                    case 'tokens': return model.total_tokens || 0;
+                    default: return 0;
+                }
+            };
+
+            currentModels = [...originalModels];
+            currentModels.sort((a, b) => {
+                const aVal = getValue(a);
+                const bVal = getValue(b);
+                if (aVal < bVal) return sortAscending ? -1 : 1;
+                if (aVal > bVal) return sortAscending ? 1 : -1;
+                return 0;
+            });
+
+            renderModels(currentModels, false);
+            updateSortIcons();
+        }
+
+        function updateSortIcons() {
+            document.querySelectorAll('.model-table th').forEach((th, index) => {
+                th.classList.remove('sorted');
+                const icon = th.querySelector('.sort-icon');
+                if (icon) {
+                    const columns = ['status', 'name', 'platform', 'model', 'score', 'count', 'tokens'];
+                    if (columns[index] === sortColumn) {
+                        th.classList.add('sorted');
+                        icon.textContent = sortAscending ? '🔼' : '🔽';
+                    } else {
+                        icon.textContent = '🔽';
+                    }
+                }
+            });
+        }
+
+        function renderModels(models, saveOriginal = true) {
+            if (saveOriginal) {
+                originalModels = [...models];
+            }
+            const tbody = document.getElementById("modelList");
+            if (models.length === 0) {
+                tbody.innerHTML = '<tr><td colspan="7" style="text-align: center; padding: 40px; color: #999;">暂无模型配置</td></tr>';
+                return;
+            }
+
+            function formatNumber(num) {
+                if (num >= 100000000) {
+                    return (num / 100000000).toFixed(2) + "M";
+                } else if (num >= 100000) {
+                    return (num / 1000).toFixed(2) + "K";
+                }
+                return num.toString();
+            }
+
+            tbody.innerHTML = models.map(model => {
+                const countPercent = model.limit_count && model.limit_count > 0 ? (model.count / model.limit_count * 100) : 0;
+                let countClass = "usage-normal";
+                if (model.limit_count && model.limit_count > 0 && countPercent >= 80) countClass = "usage-danger";
+                else if (model.limit_count && model.limit_count > 0 && countPercent >= 50) countClass = "usage-warning";
+
+                const countText = model.limit_count && model.limit_count > 0 ? `${model.count}/${model.limit_count}` : `${model.count}/∞`;
+
+                const tokenPercent = model.limit_token && model.limit_token > 0 ? (model.total_tokens / model.limit_token * 100) : 0;
+                let tokenClass = "usage-normal";
+                if (model.limit_token && model.limit_token > 0 && tokenPercent >= 80) tokenClass = "usage-danger";
+                else if (model.limit_token && model.limit_token > 0 && tokenPercent >= 50) tokenClass = "usage-warning";
+
+                const tokenText = model.limit_token && model.limit_token > 0
+                    ? `${formatNumber(model.total_tokens)}/${formatNumber(model.limit_token)}`
+                    : `${formatNumber(model.total_tokens)}/∞`;
+
+                return `
+                <tr>
+                    <td>
+                        <label class="toggle-switch small" style="margin: 0;">
+                            <input type="checkbox" ${model.enabled ? "checked" : ""}
+                                   onchange="toggleModel('${escapeHtml(model.name)}', this.checked)">
+                            <span class="toggle-slider"></span>
+                        </label>
+                    </td>
+                    <td>
+                        <div class="model-name-cell">
+                            ${escapeHtml(model.name)}
+                        </div>
+                    </td>
+                    <td>
+                        <div style="color: #666; font-size: 13px;">${escapeHtml(model.platform || "-")}</div>
+                    </td>
+                    <td>
+                        <div style="color: #666; font-size: 13px;">${escapeHtml(model.model)}</div>
+                    </td>
+                    <td>⭐ ${model.score || 0}</td>
+                    <td>
+                        <span class="usage-badge ${countClass}" title="${countText}">${countText}</span>
+                    </td>
+                    <td>
+                        <span class="usage-badge ${tokenClass}" title="${tokenText}">${tokenText}</span>
+                    </td>
+                    <td>
+                        <div class="model-actions-cell">
+                            <button class="edit-btn" onclick="showEditModal('${escapeHtml(model.name)}')" title="编辑模型">✏️</button>
+                            <button class="duplicate-btn" onclick="duplicateModel('${escapeHtml(model.name)}')" title="复制模型">📋</button>
+                            <button class="test-btn" onclick="testModel('${escapeHtml(model.name)}')" title="测试模型">🧪</button>
+                            <button class="delete-btn" onclick="deleteModel('${escapeHtml(model.name)}')" title="删除模型">🗑️</button>
+                        </div>
+                    </td>
+                </tr>
+                `;
+            }).join("");
+        }
+
+        function toggleModel(name, enabled) {
+            fetch("/admin/models", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: name, enabled: enabled })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (!data.success) {
+                    alert("更新失败");
+                    loadModels();
+                }
+            })
+            .catch(err => {
+                alert("更新失败：" + err);
+                loadModels();
+            });
+        }
+
+        function deleteModel(name) {
+            if (!confirm("确定要删除模型 \"" + name + "\" 吗？\\n\\n此操作不可恢复！")) {
+                return;
+            }
+
+            fetch("/admin/delete_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ name: name })
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (!data.success) {
+                    alert("删除失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("删除失败：" + err);
+            });
+        }
+
+        function editModel(event) {
+            event.preventDefault();
+
+            const originalName = document.getElementById("editOriginalName").value;
+            const formData = {
+                original_name: originalName,
+                name: document.getElementById("editModelName").value,
+                platform: document.getElementById("editModelPlatform").value,
+                url: document.getElementById("editModelUrl").value,
+                key: document.getElementById("editModelKey").value,
+                model: document.getElementById("editModelModel").value,
+                score: parseInt(document.getElementById("editModelScore").value) || 80,
+                limit_count: parseInt(document.getElementById("editModelLimitCount").value) || 0,
+                limit_token: parseInt(document.getElementById("editModelLimitToken").value) || 0,
+                switchon: window.editModelSwitchon !== undefined ? window.editModelSwitchon : true
+            };
+
+            fetch("/admin/edit_model", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify(formData)
+            })
+            .then(res => res.json())
+            .then(data => {
+                if (data.success) {
+                    closeEditModal();
+                    loadModels();
+                } else {
+                    alert("更新失败：" + (data.error || "未知错误"));
+                }
+            })
+            .catch(err => {
+                alert("更新失败：" + err);
+            });
+        }
+
+        function updateLastRefresh() {
+            const now = new Date();
+            document.getElementById("lastUpdate").textContent =
+                "最后更新：" + now.toLocaleTimeString("zh-CN");
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement("div");
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function escapeUrl(url) {
+            try {
+                const parsed = new URL(url);
+                return parsed.hostname + (parsed.pathname.length > 1 ? parsed.pathname : "");
+            } catch {
+                return url;
+            }
+        }
+
+        // 测试模型相关变量
+        let testAbortController = null;
+
+        function testModel(modelName) {
+            fetch("/admin/model_config/" + encodeURIComponent(modelName))
+                .then(res => res.json())
+                .then(data => {
+                    if (data.success && data.model) {
+                        const model = data.model;
+                        document.getElementById("testModelName").value = model.name;
+                        document.getElementById("testModelPlatform").value = model.platform || "-";
+                        document.getElementById("testModelModel").value = model.model;
+                        document.getElementById("testPrompt").value = "你好，请介绍一下你自己。";
+                        document.getElementById("testResponse").textContent = "";
+                        document.getElementById("testModal").classList.add("show");
+                    } else {
+                        alert("获取模型信息失败：" + (data.error || "未知错误"));
+                    }
+                })
+                .catch(err => {
+                    alert("获取模型信息失败：" + err);
+                });
+        }
+
+        function closeTestModal() {
+            if (testAbortController) {
+                testAbortController.abort();
+                testAbortController = null;
+            }
+            document.getElementById("testModal").classList.remove("show");
+            document.getElementById("testSendBtn").style.display = "";
+            document.getElementById("testStopBtn").style.display = "none";
+        }
+
+        function sendTestRequest() {
+            const modelName = document.getElementById("testModelName").value;
+            const prompt = document.getElementById("testPrompt").value;
+
+            if (!prompt.trim()) {
+                alert("请输入测试提示词");
+                return;
+            }
+
+            const responseDiv = document.getElementById("testResponse");
+            responseDiv.textContent = "正在连接模型...";
+            document.getElementById("testSendBtn").style.display = "none";
+            document.getElementById("testStopBtn").style.display = "";
+
+            testAbortController = new AbortController();
+
+            // 获取当前服务器的地址
+            const baseUrl = window.location.protocol + "//" + window.location.host;
+            
+            fetch(baseUrl + "/v1/chat/completions", {
+                method: "POST",
+                headers: { 
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer cc-1234567890"
+                },
+                body: JSON.stringify({
+                    model: "custom|" + modelName,
+                    messages: [{"role": "user", "content": prompt}],
+                    stream: true
+                }),
+                signal: testAbortController.signal
+            })
+            .then(res => {
+                if (!res.ok) {
+                    // 读取错误响应体
+                    return res.text().then(text => {
+                        var errMsg = text;
+                        // 尝试解析 JSON 获取更详细的错误信息
+                        try {
+                            var errData = JSON.parse(text);
+                            if (errData.error) {
+                                if (errData.error.message) {
+                                    errMsg = errData.error.message;
+                                }
+                                // 如果是嵌套的 error 结构（如后端透传的原始错误）
+                                if (typeof errData.error === 'object' && errData.error.error) {
+                                    errMsg = errData.error.error.message || JSON.stringify(errData.error);
+                                }
+                            }
+                        } catch (e) {
+                            // 解析失败，使用原始文本
+                        }
+                        throw new Error("HTTP " + res.status + ": " + errMsg);
+                    });
+                }
+                responseDiv.textContent = "";
+                const reader = res.body.getReader();
+                const decoder = new TextDecoder();
+                let buffer = "";
+
+                function pump() {
+                    return reader.read().then(({ done, value }) => {
+                        if (done) {
+                            reader.releaseLock();
+                            document.getElementById("testSendBtn").style.display = "";
+                            document.getElementById("testStopBtn").style.display = "none";
+                            testAbortController = null;
+                            return;
+                        }
+
+                        buffer += decoder.decode(value, { stream: true });
+
+                        // 解析 SSE 格式
+                        var lines = buffer.split("\n");
+                        buffer = lines.pop(); // 保留不完整的一行
+
+                        for (var i = 0; i < lines.length; i++) {
+                            var line = lines[i];
+                            if (line.startsWith("data: ")) {
+                                var dataStr = line.slice(6);
+                                if (dataStr === "[DONE]") {
+                                    continue;
+                                }
+                                try {
+                                    var data = JSON.parse(dataStr);
+                                    var choice = data.choices ? data.choices[0] : null;
+                                    if (choice && choice.delta && choice.delta.content) {
+                                        responseDiv.textContent += choice.delta.content;
+                                        responseDiv.scrollTop = responseDiv.scrollHeight;
+                                    }
+                                } catch (e) {
+                                    // 忽略解析错误
+                                }
+                            }
+                        }
+
+                        return pump();
+                    });
+                }
+
+                return pump();
+            })
+            .catch(function(err) {
+                if (err.name === "AbortError") {
+                    responseDiv.textContent += "\n[已停止]";
+                } else {
+                    responseDiv.textContent += "\n[错误] " + err.message;
+                }
+                document.getElementById("testSendBtn").style.display = "";
+                document.getElementById("testStopBtn").style.display = "none";
+                testAbortController = null;
+            });
+        }
+
+        function stopTestRequest() {
+            if (testAbortController) {
+                testAbortController.abort();
+                testAbortController = null;
+                document.getElementById("testSendBtn").style.display = "";
+                document.getElementById("testStopBtn").style.display = "none";
+            }
+        }
+
+        setInterval(loadModels, 3000);
+        loadModels();
+    </script>
+</body>
+</html>
