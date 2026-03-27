@@ -40,7 +40,7 @@ class ConfigManager:
 
     def set_mode(self, mode):
         """设置当前模式"""
-        if mode in ["round", "priority"]:
+        if mode in ["round", "priority", "top2_round", "top3_round"]:
             self.config["mode"] = mode
             self.save_config()
 
@@ -69,8 +69,12 @@ class ConfigManager:
         return self.config.get("log_enabled", True)
 
     def get_auth_keys(self):
-        """获取授权密钥列表"""
+        """获取授权密钥列表（用于 API 访问）"""
         return self.config.get("auth_keys", [])
+
+    def get_admin_key(self):
+        """获取管理后台密钥（用于 admin 页面登录）"""
+        return self.config.get("admin_key", "")
 
     def get_models(self):
         """获取模型列表"""
@@ -119,6 +123,54 @@ class ConfigManager:
             best_model = max(available_models, key=lambda x: x[1].get("score", 0))
             index, model, current_usage = best_model
             self._print_model_status(model, current_usage)
+            return model
+        elif self.get_mode() == "top2_round":
+            # 高分轮流 A：取分数最高的两个可用模型轮流调用
+            available_models_sorted = sorted(available_models, key=lambda x: x[1].get("score", 0), reverse=True)
+            top2_models = available_models_sorted[:2]
+
+            # 初始化或更新 top2 轮询索引
+            if not hasattr(self, '_top2_index'):
+                self._top2_index = 0
+                self._top2_model_names_cache = []
+            
+            # 检查模型列表是否变化（通过模型名称比较）
+            current_model_names = [m[0] for m in top2_models]
+            if self._top2_model_names_cache != current_model_names:
+                # 如果 top2 模型列表发生变化，重置索引
+                self._top2_index = 0
+            self._top2_model_names_cache = current_model_names
+
+            # 从 top2 中轮流选择一个
+            selected = top2_models[self._top2_index % len(top2_models)]
+            self._top2_index += 1
+
+            index, model, current_usage = selected
+            print(f"高分轮流 A [Top{self._top2_index % len(top2_models) + 1}/2] 使用模型 {model.get('name', 'unknown')} (score={model.get('score', 0)})")
+            return model
+        elif self.get_mode() == "top3_round":
+            # 高分轮流 B：取分数最高的三个可用模型轮流调用
+            available_models_sorted = sorted(available_models, key=lambda x: x[1].get("score", 0), reverse=True)
+            top3_models = available_models_sorted[:3]
+
+            # 初始化或更新 top3 轮询索引
+            if not hasattr(self, '_top3_index'):
+                self._top3_index = 0
+                self._top3_model_names_cache = []
+            
+            # 检查模型列表是否变化（通过模型名称比较）
+            current_model_names = [m[0] for m in top3_models]
+            if self._top3_model_names_cache != current_model_names:
+                # 如果 top3 模型列表发生变化，重置索引
+                self._top3_index = 0
+            self._top3_model_names_cache = current_model_names
+
+            # 从 top3 中轮流选择一个
+            selected = top3_models[self._top3_index % len(top3_models)]
+            self._top3_index += 1
+
+            index, model, current_usage = selected
+            print(f"高分轮流 B [Top{self._top3_index % len(top3_models) + 1}/3] 使用模型 {model.get('name', 'unknown')} (score={model.get('score', 0)})")
             return model
         else:
             tried_count = 0
@@ -171,6 +223,7 @@ class ConfigManager:
             "score": model_data.get("score", 80),
             "limit_count": model_data.get("limit_count", 0),
             "limit_token": model_data.get("limit_token", 0),
+            "limit_trigger": model_data.get("limit_trigger", ""),
             "switchon": model_data.get("switchon", True)
         }
 
@@ -219,6 +272,7 @@ class ConfigManager:
             "score": new_data.get("score", 80),
             "limit_count": new_data.get("limit_count", 0),
             "limit_token": new_data.get("limit_token", 0),
+            "limit_trigger": new_data.get("limit_trigger", ""),
             "switchon": new_data.get("switchon", True)
         })
 
@@ -239,6 +293,17 @@ class ConfigManager:
                     "score": model.get("score", 80),
                     "limit_count": model.get("limit_count", 0),
                     "limit_token": model.get("limit_token", 0),
+                    "limit_trigger": model.get("limit_trigger", ""),
                     "switchon": model.get("switchon", True)
                 }
         return None
+
+    def update_model_limit_count(self, model_name, new_limit_count):
+        """更新模型的次数上限"""
+        for model in self.config.get("models", []):
+            if model.get("name") == model_name:
+                model["limit_count"] = new_limit_count
+                self.save_config()
+                print(f"[配置更新] 模型 {model_name} 的 limit_count 已更新为 {new_limit_count}")
+                return True
+        return False

@@ -8,18 +8,22 @@
 
 - 🔄 **轮流模式** - 所有启用的模型按顺序轮流使用，均匀分配请求
 - ⭐ **专一模式** - 始终使用 score 权重最高的启用模型，优先保障高质量
+- 🥇 **高分轮流 A** - 分数最高的 2 个可用模型轮流调用，更集中
+- 🏆 **高分轮流 B** - 分数最高的 3 个可用模型轮流调用，更均衡
 - 📊 **调用统计** - 实时记录每个模型的调用次数和 Token 消耗（prompt/completion/total）
+- 📈 **错误统计** - 记录每个模型的错误次数（非 200 状态码和异常）
 - 🎯 **调用限制** - 支持按 **调用次数** 或 **Token 消耗** 设置每日上限
+- 🔔 **上限触发词** - 当响应包含指定关键词时，自动设置次数上限为当前已用次数
 - 🚀 **Web 管理后台** - 美观的管理界面，实时查看和切换模型状态、日志开关
 - ✏️ **模型管理** - 支持在线添加、编辑、删除、复制模型配置，无需手动修改配置文件
 - 🧪 **模型测试** - 内置模型测试功能，可直接在管理界面测试模型响应
-- 🔐 **认证保护** - 支持 Bearer Token 认证
+- 🔐 **双重认证** - API 访问使用 `auth_keys`，管理后台使用独立的 `admin_key`
 - 📝 **交互日志** - 可开关的日志功能，记录所有请求和响应的详细信息
 - 📋 **平台管理** - 支持为模型添加平台标签（如 OpenRouter、SiliconFlow 等）
 - 🔀 **多线程处理** - 使用 ThreadingHTTPServer，支持并发处理多个请求
 - ⏱️ **耗时统计** - 自动记录并输出每次请求的响应时间
 - 🛡️ **错误重试** - 请求失败自动重试 3 次，并将原始错误信息透传给客户端
-- 🖥️ **后台模式** - 支持后台运行（`-d` 参数），日志保存到文件
+- 🖥️ **后台模式** - 支持后台运行（`-d` 参数），日志始终保存到 `log.log`
 - 🌐 **网络绑定** - 支持绑定到指定地址（`--host` 参数），允许外部访问
 - 🔄 **防重复启动** - 自动检测端口占用，防止重复启动
 
@@ -88,17 +92,20 @@ http://<本机 IP>:9999/admin
   "models": [
     {
       "name": "模型名称",
+      "platform": "平台名称（可选）",
       "url": "API 端点 URL",
       "key": "API 密钥",
       "model": "模型标识",
       "limit_count": 500,
       "limit_token": 0,
+      "limit_trigger": "quota exceeded",
       "score": 100,
       "switchon": true
     }
   ],
   "listen_port": 9999,
   "auth_keys": ["your-auth-token"],
+  "admin_key": "your-admin-password",
   "model": "all",
   "log_enabled": false,
   "mode": "round"
@@ -129,13 +136,15 @@ http://<本机 IP>:9999/admin
 | `model` | 具体模型标识 |
 | `limit_count` | 每日调用次数上限（可选，0 表示不限制） |
 | `limit_token` | 每日 Token 消耗上限（可选，0 表示不限制） |
-| `score` | 模型权重，用于专一模式排序 |
+| `limit_trigger` | 上限触发词（可选），当响应包含此词时自动设置 limit_count 为当前已用次数 |
+| `score` | 模型权重，用于专一模式/高分轮流模式排序 |
 | `switchon` | 模型是否启用（true/false） |
 | `listen_port` | 服务监听端口 |
-| `auth_keys` | 授权的 Bearer Token 列表 |
+| `auth_keys` | API 访问授权的 Bearer Token 列表（用于 /v1/* 接口） |
+| `admin_key` | 管理后台登录密码（用于 /admin/* 接口） |
 | `model` | 客户端请求的模型标识（通常为 "all"） |
 | `log_enabled` | 是否启用交互日志（true/false） |
-| `mode` | 调度模式："round"（轮流）或 "priority"（专一） |
+| `mode` | 调度模式："round"（轮流）、"priority"（专一）、"top2_round"（高分轮流 A）、"top3_round"（高分轮流 B） |
 
 ## 🎮 使用方式
 
@@ -208,7 +217,44 @@ token-meter/
 
 1. **请勿提交真实 API 密钥** - 开源前请确保 `config.json` 中的敏感信息已移除
 2. 建议将 `config.json` 添加到 `.gitignore`
-3. 使用强密码作为 `auth_keys`
+3. 使用强密码作为 `auth_keys` 和 `admin_key`
+4. `auth_keys` 用于 API 访问认证，`admin_key` 用于管理后台登录认证，两者独立
+
+## 📊 统计文件说明
+
+### 每日统计 (stats/stats_YYYY-MM-DD.json)
+
+记录每个模型当日的调用统计：
+
+```json
+{
+  "Qwen3.5-27B": {
+    "count": 100,
+    "prompt_tokens": 5000,
+    "completion_tokens": 10000,
+    "total_tokens": 15000,
+    "error_count": 2,
+    "exception_count": 1
+  }
+}
+```
+
+| 字段 | 说明 |
+|------|------|
+| `count` | 成功调用次数 |
+| `prompt_tokens` | 累计输入 token 数 |
+| `completion_tokens` | 累计输出 token 数 |
+| `total_tokens` | 累计总 token 数 |
+| `error_count` | 非 200 状态码错误次数 |
+| `exception_count` | 请求异常次数 |
+
+### 交互日志 (interaction_log.jsonl)
+
+当 `log_enabled: true` 时，记录每次请求的详细信息（JSONL 格式）。
+
+### 运行日志 (log.log)
+
+服务运行日志，前台和后台模式均会保存。
 
 ## 📄 License
 

@@ -29,8 +29,16 @@ def load_stats():
     return stats
 
 
-def save_token_stats(model_name, prompt_tokens, completion_tokens, total_tokens):
-    """保存模型 token 消耗统计"""
+def save_token_stats(model_name, prompt_tokens, completion_tokens, total_tokens, error_type=None):
+    """保存模型 token 消耗统计和错误统计
+    
+    Args:
+        model_name: 模型名称
+        prompt_tokens: 输入 token 数
+        completion_tokens: 输出 token 数
+        total_tokens: 总 token 数
+        error_type: 错误类型 (None, "non_200", "exception")
+    """
     try:
         os.makedirs(STATS_DIR, exist_ok=True)
         stats_file = get_stats_filename()
@@ -41,17 +49,29 @@ def save_token_stats(model_name, prompt_tokens, completion_tokens, total_tokens)
                 stats = json.load(f)
 
         if model_name not in stats:
-            stats[model_name] = {"count": 0, "prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+            stats[model_name] = {
+                "count": 0,
+                "prompt_tokens": 0,
+                "completion_tokens": 0,
+                "total_tokens": 0,
+                "error_count": 0,  # 非 200 状态码次数
+                "exception_count": 0  # 异常次数
+            }
 
-        stats[model_name]["count"] += 1
-        stats[model_name]["prompt_tokens"] += prompt_tokens
-        stats[model_name]["completion_tokens"] += completion_tokens
-        stats[model_name]["total_tokens"] += total_tokens
+        if error_type is None:
+            stats[model_name]["count"] += 1
+            stats[model_name]["prompt_tokens"] += prompt_tokens
+            stats[model_name]["completion_tokens"] += completion_tokens
+            stats[model_name]["total_tokens"] += total_tokens
+        elif error_type == "non_200":
+            stats[model_name]["error_count"] += 1
+        elif error_type == "exception":
+            stats[model_name]["exception_count"] += 1
 
         with open(stats_file, "w", encoding="utf-8") as f:
             json.dump(stats, f, ensure_ascii=False, indent=2)
     except Exception as e:
-        print(f"保存 token 统计失败：{e}")
+        print(f"保存统计失败：{e}")
 
 
 def log_interaction(request_data, response_data, model_config, status_code, prompt_tokens=0, completion_tokens=0, total_tokens=0, log_enabled=True):

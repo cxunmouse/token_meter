@@ -12,7 +12,14 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler
 
 from .admin import AdminHandler
+from .config import ConfigManager
 from .stats import load_stats, save_token_stats, log_interaction
+
+# 导入后台模式标志
+try:
+    from ..main_web import IS_DAEMON_MODE
+except (ImportError, ValueError):
+    IS_DAEMON_MODE = False
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +49,9 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         logger.info("[%s] %s", self.log_date_time_string(), format % args)
 
     def log_request(self, code='-', size='-'):
+        # 检查 path 属性是否存在（避免处理请求时出错）
+        if not hasattr(self, 'path'):
+            return
         if self.path == "/admin/status":
             return
         logger.info("[%s] %s %s %s", self.log_date_time_string(), self.command, self.path, code)
@@ -54,12 +64,25 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         self.wfile.write(response.encode("utf-8"))
 
     def verify_auth(self):
+        """验证 API 访问授权（使用 auth_keys）"""
         auth_header = self.headers.get("Authorization", "")
         if not auth_header:
             return False, "missing"
 
         token = auth_header[7:] if auth_header.startswith("Bearer ") else auth_header
         if token in self.config_manager.get_auth_keys():
+            return True, None
+        return False, "invalid"
+
+    def verify_admin_auth(self):
+        """验证管理后台访问授权（使用 admin_key）"""
+        auth_header = self.headers.get("Authorization", "")
+        if not auth_header:
+            return False, "missing"
+
+        token = auth_header[7:] if auth_header.startswith("Bearer ") else auth_header
+        admin_key = self.config_manager.get_admin_key()
+        if admin_key and token == admin_key:
             return True, None
         return False, "invalid"
 
@@ -84,6 +107,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         self.handle_meter_request("GET")
 
     def handle_admin_page(self):
+        """处理管理页面请求 - 直接返回 HTML，认证在前端进行"""
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Cache-Control", "no-cache, no-store, must-revalidate")
@@ -93,6 +117,16 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         self.wfile.write(get_admin_html_template().encode("utf-8"))
 
     def handle_admin_status(self):
+        """获取管理后台状态数据 - 需要验证 admin_key"""
+        auth_valid, auth_error = self.verify_admin_auth()
+        if not auth_valid:
+            self.send_response(401)
+            self.send_header("Content-Type", "application/json")
+            self.end_headers()
+            error_response = json.dumps({"error": "Unauthorized", "reason": auth_error}, ensure_ascii=False)
+            self.wfile.write(error_response.encode('utf-8'))
+            return
+        
         models = self.config_manager.get_models()
         stats = load_stats()
         status_data = []
@@ -139,8 +173,8 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         COLOR_PURPLE = "\033[95m"
         COLOR_RESET = "\033[0m"
 
-        # 检查是否启用了日志文件（后台模式）
-        is_daemon = logging.root.handlers and isinstance(logging.root.handlers[0], logging.FileHandler)
+        # 使用全局后台模式标志
+        is_daemon = IS_DAEMON_MODE
 
         if not self.path.startswith("/v1"):
             self.send_error_response(404, "Not Found")
@@ -244,13 +278,17 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
 
                 if response.status == 200:
                     if stream_mode:
-                        self._handle_stream_response(response, model_config, forward_request)
+                        completion_tokens = self._handle_stream_response(response, model_config, forward_request)
                     else:
-                        self._handle_normal_response(response, model_config, forward_request)
+                        completion_tokens = self._handle_normal_response(response, model_config, forward_request)
 
                     conn.close()
                     elapsed = time.time() - start_time
-                    msg = f"[访问结束] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 成功 {elapsed:.2f}s"
+                    # 计算 tokens/s
+                    tokens_per_sec = ""
+                    if completion_tokens and completion_tokens > 0:
+                        tokens_per_sec = f" ({completion_tokens / elapsed:.1f} tokens/s)"
+                    msg = f"[访问结束] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 成功 {elapsed:.2f}s{tokens_per_sec}"
                     if is_daemon:
                         logger.info(msg)
                     else:
@@ -261,24 +299,43 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                     response_body = response.read().decode('utf-8', errors='ignore')
                     last_response_body = response_body
                     elapsed = time.time() - start_time
-                    msg = f"[访问异常] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 返回错误：{response.status}{response_body} {elapsed:.2f}s"
+                    msg = f"[访问异常A] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 返回错误：{response.status}{response_body} {elapsed:.2f}s"
                     if is_daemon:
                         logger.error(msg)
                     else:
                         print(f"{COLOR_RED}{msg}{COLOR_RESET}")
+                    # 记录非 200 错误统计
+                    save_token_stats(model_config.get("name", "unknown"), 0, 0, 0, error_type="non_200")
+                    # 检查是否触发上限触发词
+                    limit_trigger = model_config.get("limit_trigger", "")
+                    if limit_trigger and limit_trigger.lower() in response_body.lower():
+                        # 获取当日已用次数，设置为上限
+                        stats = load_stats()
+                        current_count = stats.get(model_config.get("name", "unknown"), {}).get("count", 1)
+                        # 更新配置
+                        config_manager = ConfigManager()
+                        config_manager.update_model_limit_count(model_config["name"], current_count)
+                        msg_trigger = f"[上限触发] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 触发词 '{limit_trigger}' 匹配，设置次数上限为 {current_count}"
+                        if is_daemon:
+                            logger.warning(msg_trigger)
+                        else:
+                            print(f"{COLOR_YELLOW}{msg_trigger}{COLOR_RESET}")
                     conn.close()
                     retry_count += 1
+                    time.sleep(1)  # 等待 1 秒后重试
 
             except Exception as e:
                 last_status = 502
                 last_error = str(e)
                 last_response_body = f"Request failed: {e}"
                 elapsed = time.time() - start_time
-                msg = f"[访问异常] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 请求失败：{e} {elapsed:.2f}s"
+                msg = f"[访问异常B] 模型 {model_config.get('platform', 'unknown')}.{model_config['name']} 请求失败：{e} {elapsed:.2f}s"
                 if is_daemon:
                     logger.error(msg)
                 else:
                     print(f"{COLOR_RED}{msg}{COLOR_RESET}")
+                # 记录异常统计
+                save_token_stats(model_config.get("name", "unknown"), 0, 0, 0, error_type="exception")
                 conn.close()
                 retry_count += 1
 
@@ -386,7 +443,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 except json.JSONDecodeError:
                     continue
 
-        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
+        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens, error_type=None)
 
         message = {"role": "assistant", "content": merged_content}
         if merged_reasoning_content:
@@ -413,6 +470,8 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
             self.wfile.flush()
         except:
             pass
+        
+        return completion_tokens
 
     def _handle_normal_response(self, response, model_config, request_data):
         """处理普通响应"""
@@ -430,7 +489,7 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
         except:
             response_data = {"raw": response_body.decode("utf-8", errors="ignore")}
 
-        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens)
+        save_token_stats(model_config.get("name", "unknown"), prompt_tokens, completion_tokens, total_tokens, error_type=None)
         log_interaction(request_data, response_data, model_config, response.status,
                        prompt_tokens, completion_tokens, total_tokens, self.config_manager.is_log_enabled())
 
@@ -440,9 +499,18 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
                 self.send_header(header, value)
         self.end_headers()
         self.wfile.write(response_body)
+        
+        return completion_tokens
 
     def handle_test_model_request(self):
-        """处理测试模型请求 - 使用流式调用"""
+        """处理测试模型请求 - 使用流式调用 - 需要 admin_key 验证"""
+        # 验证 admin_key
+        auth_valid, auth_error = self.verify_admin_auth()
+        if not auth_valid:
+            self.send_error_response(401 if auth_error == "missing" else 403,
+                                     "Unauthorized" if auth_error == "missing" else "Forbidden")
+            return
+        
         content_length = int(self.headers.get("Content-Length", 0))
         body = self.rfile.read(content_length)
 

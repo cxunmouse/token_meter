@@ -13,8 +13,34 @@ class AdminHandler:
         self.handler = handler
         self.config_manager = config_manager
 
+    def verify_admin_auth(self):
+        """验证管理后台访问授权"""
+        auth_header = self.handler.headers.get("Authorization", "")
+        if not auth_header:
+            return False, "missing"
+
+        token = auth_header[7:] if auth_header.startswith("Bearer ") else auth_header
+        admin_key = self.config_manager.get_admin_key()
+        if admin_key and token == admin_key:
+            return True, None
+        return False, "invalid"
+
     def handle_request(self, path, method):
-        """路由分发管理请求"""
+        """路由分发管理请求 - 只处理 /admin/ 路径"""
+        # 只处理 /admin/ 开头的请求
+        if not path.startswith("/admin/"):
+            return False
+        
+        # 对管理 API 请求进行认证检查
+        auth_valid, auth_error = self.verify_admin_auth()
+        if not auth_valid:
+            self.handler.send_response(401)
+            self.handler.send_header("Content-Type", "application/json")
+            self.handler.end_headers()
+            error_response = json.dumps({"error": "Unauthorized", "reason": auth_error}, ensure_ascii=False)
+            self.handler.wfile.write(error_response.encode('utf-8'))
+            return True
+        
         routes = {
             "/admin/models": self.handle_models,
             "/admin/model/": self.handle_model_toggle,
@@ -102,8 +128,8 @@ class AdminHandler:
             data = self._read_json_body()
             mode = data.get("mode")
 
-            if mode not in ["round", "priority"]:
-                self.handler.send_error_response(400, "Invalid mode. Must be 'round' or 'priority'")
+            if mode not in ["round", "priority", "top2_round", "top3_round"]:
+                self.handler.send_error_response(400, "Invalid mode. Must be 'round', 'priority', 'top2_round' or 'top3_round'")
                 return True
 
             self.config_manager.set_mode(mode)

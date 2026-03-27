@@ -60,18 +60,31 @@ def cleanup_pid():
             pass
 
 
+# 全局变量：标记是否是后台模式
+IS_DAEMON_MODE = False
+
 def setup_logging(daemon_mode=False):
     """设置日志"""
+    global IS_DAEMON_MODE
+    IS_DAEMON_MODE = daemon_mode
+    
+    # 创建日志处理器
+    handlers = [
+        logging.FileHandler(LOG_FILE, encoding="utf-8"),  # 始终保存到文件
+    ]
+    
+    # 前台运行时同时输出到控制台
+    if not daemon_mode:
+        handlers.append(logging.StreamHandler())
+    
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        handlers=handlers
+    )
+    
     if daemon_mode:
-        # 后台模式：将日志写入文件
-        logging.basicConfig(
-            level=logging.INFO,
-            format="%(asctime)s - %(message)s",
-            datefmt="%Y-%m-%d %H:%M:%S",
-            handlers=[
-                logging.FileHandler(LOG_FILE, encoding="utf-8"),
-            ]
-        )
         return True
     return False
 
@@ -220,6 +233,7 @@ def main():
         return
     else:
         daemon_mode = False
+        setup_logging(False)  # 前台运行也要设置日志
 
     config_manager = None
 
@@ -254,14 +268,14 @@ def main():
     save_pid(os.getpid())
 
     hostname = socket.gethostname()
-    ip = socket.gethostbyname_ex(hostname)[2][0]
+    ips = socket.gethostbyname_ex(hostname)[2]
 
     log_message("Token Meter 启动成功")
     log_message("===== 使用配置 =====")
     log_message("在其他工具中配置以下信息以使用本服务：")
     if args.host:
-        log_message(f"  - url: http://<本机 IP>:9999/v1")
-        log_message(f"  - url: http://{ip}:{port}/v1")
+        for ip in ips:
+            log_message(f"  - url: http://{ip}:{port}/v1")
     else:
         log_message(f"  - url: http://127.0.0.1:{port}/v1")
     log_message(f"  - key: {config_manager.get_auth_keys()[0] if config_manager.get_auth_keys() else '无'}")
@@ -269,7 +283,8 @@ def main():
     log_message("")
     log_message("===== 管理页面 =====")
     if args.host:
-        log_message(f"浏览器访问：http://<本机 IP>:9999/admin 或 http://{ip}:{port}/admin")
+        for ip in ips:
+            log_message(f"浏览器访问：http://{ip}:{port}/admin")
     else:
         log_message(f"浏览器访问：http://127.0.0.1:{port}/admin")
     log_message("")

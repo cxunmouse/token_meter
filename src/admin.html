@@ -12,6 +12,63 @@
             min-height: 100vh;
             padding: 20px;
         }
+        /* 登录界面样式 */
+        .login-container {
+            max-width: 400px;
+            margin: 100px auto;
+            background: white;
+            border-radius: 16px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            padding: 40px;
+        }
+        .login-container h1 {
+            text-align: center;
+            margin-bottom: 30px;
+            color: #333;
+        }
+        .login-form .form-group {
+            margin-bottom: 20px;
+        }
+        .login-form label {
+            display: block;
+            margin-bottom: 8px;
+            font-weight: 600;
+            color: #333;
+        }
+        .login-form input {
+            width: 100%;
+            padding: 12px;
+            border: 2px solid #e0e0e0;
+            border-radius: 8px;
+            font-size: 14px;
+            box-sizing: border-box;
+        }
+        .login-form input:focus {
+            outline: none;
+            border-color: #667eea;
+        }
+        .login-btn {
+            width: 100%;
+            padding: 12px;
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            font-size: 16px;
+            cursor: pointer;
+            transition: transform 0.2s;
+        }
+        .login-btn:hover {
+            transform: scale(1.02);
+        }
+        .login-error {
+            color: #c62828;
+            text-align: center;
+            margin-top: 15px;
+            font-size: 14px;
+            display: none;
+        }
+        /* 管理界面样式 */
         .container {
             max-width: 1200px;
             margin: 0 auto;
@@ -521,7 +578,21 @@
     </style>
 </head>
 <body>
-    <div class="container">
+    <!-- 登录界面 -->
+    <div id="loginSection" class="login-container">
+        <h1>🔐 Token Meter 管理后台</h1>
+        <form class="login-form" onsubmit="login(event)">
+            <div class="form-group">
+                <label for="authToken">管理密码</label>
+                <input type="password" id="authToken" placeholder="请输入 config.json 中的 admin_key" required>
+            </div>
+            <button type="submit" class="login-btn">登录</button>
+            <p class="login-error" id="loginError"></p>
+        </form>
+    </div>
+
+    <!-- 管理界面 -->
+    <div class="container" id="adminSection" style="display: none;">
         <div class="header">
             <h1>🚀 Token Meter 管理后台</h1>
             <p>实时管理模型启用状态和调用统计</p>
@@ -532,6 +603,8 @@
                 <select class="mode-select" id="modeSelect" onchange="changeMode()">
                     <option value="round">🔄 轮流模式 - 所有启用的模型按顺序轮流使用，均匀分配请求</option>
                     <option value="priority">⭐ 专一模式 - 始终使用权重最高的启用模型，优先保障高质量</option>
+                    <option value="top2_round">🥇 高分轮流 A - 分数最高的 2 个可用模型轮流调用，更集中</option>
+                    <option value="top3_round">🏆 高分轮流 B - 分数最高的 3 个可用模型轮流调用，更均衡</option>
                 </select>
             </div>
             <div class="model-table-container">
@@ -611,15 +684,22 @@
                             <div class="hint">专一模式下的优先级</div>
                         </div>
                         <div class="form-group">
+                            <label for="modelLimitTrigger">上限触发词</label>
+                            <input type="text" id="modelLimitTrigger" name="limit_trigger" placeholder="例如：quota exceeded">
+                            <div class="hint">响应包含此词时自动设置上限</div>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
                             <label for="modelLimitCount">次数上限</label>
                             <input type="number" id="modelLimitCount" name="limit_count" value="0" min="0">
                             <div class="hint">0 表示不限制</div>
                         </div>
-                    </div>
-                    <div class="form-group">
-                        <label for="modelLimitToken">Token 上限</label>
-                        <input type="number" id="modelLimitToken" name="limit_token" value="0" min="0">
-                        <div class="hint">0 表示不限制</div>
+                        <div class="form-group">
+                            <label for="modelLimitToken">Token 上限</label>
+                            <input type="number" id="modelLimitToken" name="limit_token" value="0" min="0">
+                            <div class="hint">0 表示不限制</div>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <button type="button" class="btn-cancel" onclick="closeAddModal()">取消</button>
@@ -674,15 +754,22 @@
                             <div class="hint">专一模式下的优先级</div>
                         </div>
                         <div class="form-group">
+                            <label for="editModelLimitTrigger">上限触发词</label>
+                            <input type="text" id="editModelLimitTrigger" name="limit_trigger" placeholder="例如：quota exceeded">
+                            <div class="hint">响应包含此词时自动设置上限</div>
+                        </div>
+                    </div>
+                    <div class="form-row">
+                        <div class="form-group">
                             <label for="editModelLimitCount">次数上限</label>
                             <input type="number" id="editModelLimitCount" name="limit_count" min="0">
                             <div class="hint">0 表示不限制</div>
                         </div>
-                    </div>
-                    <div class="form-group">
-                        <label for="editModelLimitToken">Token 上限</label>
-                        <input type="number" id="editModelLimitToken" name="limit_token" min="0">
-                        <div class="hint">0 表示不限制</div>
+                        <div class="form-group">
+                            <label for="editModelLimitToken">Token 上限</label>
+                            <input type="number" id="editModelLimitToken" name="limit_token" min="0">
+                            <div class="hint">0 表示不限制</div>
+                        </div>
                     </div>
                     <div class="modal-footer">
                         <div class="modal-footer-right">
@@ -771,11 +858,15 @@
                         document.getElementById("editModelName").value = model.name;
                         document.getElementById("editModelPlatform").value = model.platform || "";
                         document.getElementById("editModelUrl").value = model.url;
-                        document.getElementById("editModelKey").value = model.key;
+                        // 只显示 key 的最后 5 个字符，前面用 * 填充
+                        const key = model.key || "";
+                        const maskedKey = key.length > 5 ? "*".repeat(key.length - 5) + key.slice(-5) : key;
+                        document.getElementById("editModelKey").value = maskedKey;
                         document.getElementById("editModelModel").value = model.model;
                         document.getElementById("editModelScore").value = model.score || 80;
                         document.getElementById("editModelLimitCount").value = model.limit_count || 0;
                         document.getElementById("editModelLimitToken").value = model.limit_token || 0;
+                        document.getElementById("editModelLimitTrigger").value = model.limit_trigger || "";
                         window.editModelSwitchon = model.switchon;
                         document.getElementById("editModal").classList.add("show");
                     } else {
@@ -870,6 +961,7 @@
                 score: parseInt(document.getElementById("modelScore").value) || 80,
                 limit_count: parseInt(document.getElementById("modelLimitCount").value) || 0,
                 limit_token: parseInt(document.getElementById("modelLimitToken").value) || 0,
+                limit_trigger: document.getElementById("modelLimitTrigger").value,
                 switchon: true
             };
 
@@ -1139,18 +1231,23 @@
             event.preventDefault();
 
             const originalName = document.getElementById("editOriginalName").value;
+            const key = document.getElementById("editModelKey").value;
             const formData = {
                 original_name: originalName,
                 name: document.getElementById("editModelName").value,
                 platform: document.getElementById("editModelPlatform").value,
                 url: document.getElementById("editModelUrl").value,
-                key: document.getElementById("editModelKey").value,
                 model: document.getElementById("editModelModel").value,
                 score: parseInt(document.getElementById("editModelScore").value) || 80,
                 limit_count: parseInt(document.getElementById("editModelLimitCount").value) || 0,
                 limit_token: parseInt(document.getElementById("editModelLimitToken").value) || 0,
+                limit_trigger: document.getElementById("editModelLimitTrigger").value,
                 switchon: window.editModelSwitchon !== undefined ? window.editModelSwitchon : true
             };
+            // 如果 key 字段以 * 开头，说明是掩码显示，不提交 key 字段以保留原始值
+            if (!key.startsWith("*")) {
+                formData.key = key;
+            }
 
             fetch("/admin/edit_model", {
                 method: "POST",
@@ -1349,8 +1446,98 @@
             }
         }
 
-        setInterval(loadModels, 3000);
-        loadModels();
+        // ========== 登录认证相关 ==========
+        let authToken = '';
+
+        function login(event) {
+            event.preventDefault();
+            const token = document.getElementById("authToken").value;
+            authToken = token;
+            updateAuthHeader();
+            
+            // 测试认证是否有效
+            fetch("/admin/status", {
+                headers: { "Authorization": "Bearer " + authToken }
+            })
+            .then(res => {
+                if (res.status === 401) {
+                    throw new Error("认证失败：令牌无效");
+                }
+                return res.json();
+            })
+            .then(data => {
+                // 认证成功，保存 token 并显示管理界面
+                localStorage.setItem("token_meter_auth", authToken);
+                showAdminSection();
+            })
+            .catch(err => {
+                document.getElementById("loginError").textContent = err.message;
+                document.getElementById("loginError").style.display = "block";
+            });
+        }
+
+        function updateAuthHeader() {
+            // 所有后续请求都会使用这个 token
+            window.authToken = authToken;
+        }
+
+        function showAdminSection() {
+            document.getElementById("loginSection").style.display = "none";
+            document.getElementById("adminSection").style.display = "block";
+            loadModels();
+        }
+
+        function checkAuthStatus() {
+            // 检查是否有保存的 token
+            const savedToken = localStorage.getItem("token_meter_auth");
+            if (savedToken) {
+                authToken = savedToken;
+                document.getElementById("authToken").value = savedToken;
+                // 验证 token 是否有效
+                fetch("/admin/status", {
+                    headers: { "Authorization": "Bearer " + authToken }
+                })
+                .then(res => {
+                    if (res.status === 401) {
+                        throw new Error("Token 已失效");
+                    }
+                    return true;
+                })
+                .then(() => {
+                    showAdminSection();
+                })
+                .catch(() => {
+                    // Token 失效，显示登录界面
+                    localStorage.removeItem("token_meter_auth");
+                    document.getElementById("loginSection").style.display = "block";
+                    document.getElementById("adminSection").style.display = "none";
+                });
+            } else {
+                document.getElementById("loginSection").style.display = "block";
+                document.getElementById("adminSection").style.display = "none";
+            }
+        }
+
+        // 页面加载时检查认证状态
+        checkAuthStatus();
+
+        // 修改所有 fetch 请求，添加认证头
+        const originalFetch = window.fetch;
+        window.fetch = function(url, options = {}) {
+            // 只对 /admin/ 开头的请求添加认证头
+            if (url.startsWith("/admin/") && authToken) {
+                options.headers = options.headers || {};
+                options.headers["Authorization"] = "Bearer " + authToken;
+            }
+            return originalFetch(url, options);
+        };
+
+        // 定时刷新和初始加载（在 checkAuthStatus 中已处理）
+        setInterval(() => {
+            if (document.getElementById("adminSection").style.display !== "none") {
+                loadModels();
+            }
+        }, 3000);
     </script>
 </body>
 </html>
