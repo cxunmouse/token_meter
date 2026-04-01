@@ -849,7 +849,7 @@
 
         function showEditModal(modelName) {
             const encodedName = encodeURIComponent(modelName);
-            fetch("/admin/model_config/" + encodedName)
+            fetch("./admin/model_config/" + encodedName)
                 .then(res => res.json())
                 .then(data => {
                     if (data.success && data.model) {
@@ -886,7 +886,7 @@
 
         function duplicateModel(modelName) {
             const encodedName = encodeURIComponent(modelName);
-            fetch("/admin/model_config/" + encodedName)
+            fetch("./admin/model_config/" + encodedName)
                 .then(res => res.json())
                 .then(data => {
                     if (data.success && data.model) {
@@ -916,7 +916,7 @@
         }
 
         function tryDuplicate(formData, originalName) {
-            fetch("/admin/add_model", {
+            fetch("./admin/add_model", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(formData)
@@ -965,7 +965,7 @@
                 switchon: true
             };
 
-            fetch("/admin/add_model", {
+            fetch("./admin/add_model", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(formData)
@@ -986,15 +986,16 @@
         }
 
         function loadModels() {
-            fetch("/admin/status")
+            fetch("./admin/status")
                 .then(res => res.json())
                 .then(data => {
+                    // 先更新模式选择器，这样 renderModels 可以获取到当前模式
+                    updateModeSelect(data.mode);
+                    updateLogToggle(data.log_enabled);
                     renderModels(data.models);
                     if (sortColumn) {
                         sortTable(sortColumn, true);
                     }
-                    updateModeSelect(data.mode);
-                    updateLogToggle(data.log_enabled);
                     updateLastRefresh();
                 })
                 .catch(err => {
@@ -1014,7 +1015,7 @@
         }
 
         function toggleLog(enabled) {
-            fetch("/admin/log", {
+            fetch("./admin/log", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ log_enabled: enabled })
@@ -1036,7 +1037,7 @@
             const select = document.getElementById("modeSelect");
             const mode = select.value;
 
-            fetch("/admin/mode", {
+            fetch("./admin/mode", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ mode: mode })
@@ -1121,6 +1122,44 @@
                 return;
             }
 
+            // 获取当前模式
+            const currentMode = document.getElementById("modeSelect").value;
+
+            // 判断模型是否可能被选中
+            function isModelAvailable(model) {
+                // 未启用的模型不可用
+                if (!model.enabled) return false;
+                // 检查次数上限
+                if (model.limit_count && model.limit_count > 0 && model.count >= model.limit_count) return false;
+                // 检查 token 上限
+                if (model.limit_token && model.limit_token > 0 && model.total_tokens >= model.limit_token) return false;
+                return true;
+            }
+
+            // 获取可能被选中的模型列表
+            function getSelectableModels(modelsList) {
+                const availableModels = modelsList.filter(isModelAvailable);
+                
+                if (currentMode === "priority") {
+                    // 专一模式：返回权重最高的模型
+                    const maxScore = Math.max(...availableModels.map(m => m.score || 0));
+                    return availableModels.filter(m => (m.score || 0) === maxScore);
+                } else if (currentMode === "top2_round") {
+                    // 高分轮流 A：返回分数最高的 2 个
+                    const sorted = [...availableModels].sort((a, b) => (b.score || 0) - (a.score || 0));
+                    return sorted.slice(0, 2);
+                } else if (currentMode === "top3_round") {
+                    // 高分轮流 B：返回分数最高的 3 个
+                    const sorted = [...availableModels].sort((a, b) => (b.score || 0) - (a.score || 0));
+                    return sorted.slice(0, 3);
+                } else {
+                    // 轮流模式：所有可用模型都可能被选中
+                    return availableModels;
+                }
+            }
+
+            const selectableModelNames = new Set(getSelectableModels(models).map(m => m.name));
+
             function formatNumber(num) {
                 if (num >= 100000000) {
                     return (num / 100000000).toFixed(2) + "M";
@@ -1147,8 +1186,12 @@
                     ? `${formatNumber(model.total_tokens)}/${formatNumber(model.limit_token)}`
                     : `${formatNumber(model.total_tokens)}/∞`;
 
+                // 判断是否可能被选中，设置淡绿色背景
+                const isSelectable = selectableModelNames.has(model.name);
+                const rowStyle = isSelectable ? 'style="background-color: #e8f5e9;"' : '';
+
                 return `
-                <tr>
+                <tr ${rowStyle}>
                     <td>
                         <label class="toggle-switch small" style="margin: 0;">
                             <input type="checkbox" ${model.enabled ? "checked" : ""}
@@ -1188,7 +1231,7 @@
         }
 
         function toggleModel(name, enabled) {
-            fetch("/admin/models", {
+            fetch("./admin/models", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ name: name, enabled: enabled })
@@ -1211,7 +1254,7 @@
                 return;
             }
 
-            fetch("/admin/delete_model", {
+            fetch("./admin/delete_model", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({ name: name })
@@ -1249,7 +1292,7 @@
                 formData.key = key;
             }
 
-            fetch("/admin/edit_model", {
+            fetch("./admin/edit_model", {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify(formData)
@@ -1293,7 +1336,7 @@
         let testAbortController = null;
 
         function testModel(modelName) {
-            fetch("/admin/model_config/" + encodeURIComponent(modelName))
+            fetch("./admin/model_config/" + encodeURIComponent(modelName))
                 .then(res => res.json())
                 .then(data => {
                     if (data.success && data.model) {
@@ -1456,7 +1499,7 @@
             updateAuthHeader();
             
             // 测试认证是否有效
-            fetch("/admin/status", {
+            fetch("./admin/status", {
                 headers: { "Authorization": "Bearer " + authToken }
             })
             .then(res => {
@@ -1488,34 +1531,47 @@
         }
 
         function checkAuthStatus() {
-            // 检查是否有保存的 token
-            const savedToken = localStorage.getItem("token_meter_auth");
-            if (savedToken) {
-                authToken = savedToken;
-                document.getElementById("authToken").value = savedToken;
-                // 验证 token 是否有效
-                fetch("/admin/status", {
-                    headers: { "Authorization": "Bearer " + authToken }
-                })
-                .then(res => {
-                    if (res.status === 401) {
-                        throw new Error("Token 已失效");
+            // 先尝试不带 token 访问，检查是否需要认证
+            fetch("./admin/status")
+            .then(res => {
+                if (res.status === 401) {
+                    // 需要认证，检查是否有保存的 token
+                    const savedToken = localStorage.getItem("token_meter_auth");
+                    if (savedToken) {
+                        authToken = savedToken;
+                        document.getElementById("authToken").value = savedToken;
+                        // 验证 token 是否有效
+                        return fetch("./admin/status", {
+                            headers: { "Authorization": "Bearer " + authToken }
+                        })
+                        .then(res2 => {
+                            if (res2.status === 401) {
+                                throw new Error("Token 已失效");
+                            }
+                            return true;
+                        });
+                    } else {
+                        throw new Error("need_login");
                     }
-                    return true;
-                })
-                .then(() => {
-                    showAdminSection();
-                })
-                .catch(() => {
-                    // Token 失效，显示登录界面
+                }
+                // 不需要认证，直接进入管理界面
+                return true;
+            })
+            .then(() => {
+                showAdminSection();
+            })
+            .catch((err) => {
+                if (err.message === "need_login") {
+                    // 需要登录，显示登录界面
+                    document.getElementById("loginSection").style.display = "block";
+                    document.getElementById("adminSection").style.display = "none";
+                } else {
+                    // Token 失效，清除缓存并显示登录界面
                     localStorage.removeItem("token_meter_auth");
                     document.getElementById("loginSection").style.display = "block";
                     document.getElementById("adminSection").style.display = "none";
-                });
-            } else {
-                document.getElementById("loginSection").style.display = "block";
-                document.getElementById("adminSection").style.display = "none";
-            }
+                }
+            });
         }
 
         // 页面加载时检查认证状态
@@ -1524,8 +1580,8 @@
         // 修改所有 fetch 请求，添加认证头
         const originalFetch = window.fetch;
         window.fetch = function(url, options = {}) {
-            // 只对 /admin/ 开头的请求添加认证头
-            if (url.startsWith("/admin/") && authToken) {
+            // 只对 /admin/ 或 ./admin/ 开头的请求添加认证头
+            if ((url.startsWith("/admin/") || url.startsWith("./admin/")) && authToken) {
                 options.headers = options.headers || {};
                 options.headers["Authorization"] = "Bearer " + authToken;
             }

@@ -76,13 +76,17 @@ class TokenMeterHandler(BaseHTTPRequestHandler):
 
     def verify_admin_auth(self):
         """验证管理后台访问授权（使用 admin_key）"""
+        admin_key = self.config_manager.get_admin_key()
+        # admin_key 为空或不存在时，直接通过验证
+        if not admin_key:
+            return True, None
+
         auth_header = self.headers.get("Authorization", "")
         if not auth_header:
             return False, "missing"
 
         token = auth_header[7:] if auth_header.startswith("Bearer ") else auth_header
-        admin_key = self.config_manager.get_admin_key()
-        if admin_key and token == admin_key:
+        if token == admin_key:
             return True, None
         return False, "invalid"
 

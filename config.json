@@ -27,8 +27,8 @@
   "auth_keys": [
     "cc-1234567890"
   ],
-  "admin_key": "admin-secure-password",
+  "admin_key": "",
   "model": "all",
-  "log_enabled": true,
+  "log_enabled": false,
   "mode": "round"
 }
